@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EduCore School Management System</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="login-body">
+  <main class="login-card">
+    <div class="brand-logo">🎓</div>
+    <h1>EduCore School</h1>
+    <p class="muted">Sign in to continue</p>
+
+    <form id="loginForm" class="form" autocomplete="off">
+      <label>Role
+        <select id="role" required>
+          <option value="admin">Admin</option>
+          <option value="teacher">Teacher</option>
+          <option value="student">Student</option>
+          <option value="parent">Parent</option>
+        </select>
+      </label>
+      <label>Username
+        <input id="username" type="text" placeholder="e.g. admin" required>
+      </label>
+      <label>Password
+        <input id="password" type="password" placeholder="Enter password" required>
+      </label>
+      <p id="loginError" class="error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+    </form>
+
+    <details class="demo-box">
+      <summary>Demo accounts</summary>
+      <ul>
+        <li><b>Admin:</b> admin / admin123</li>
+        <li><b>Teacher:</b> teacher1 / teacher123</li>
+        <li><b>Student:</b> S001 / student123</li>
+        <li><b>Parent:</b> parent1 / parent123</li>
+      </ul>
+    </details>
+  </main>
+
+  <script src="js/db.js"></script>
+  <script src="js/auth.js"></script>
+</body>
+</html>
