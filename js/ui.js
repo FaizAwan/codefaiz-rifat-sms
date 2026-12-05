@@ -1,6 +1,6 @@
 /* ==========================================================
-   ui.js - Small helpers shared by all pages:
-   modals, tables, toasts, print, escaping text
+   ui.js - Shared helpers: modal forms, toasts, print,
+   safe text output (escaping), badges and search matching.
    ========================================================== */
 
 const UI = (() => {
@@ -15,7 +15,7 @@ const UI = (() => {
     const t = document.createElement("div");
     t.textContent = msg;
     Object.assign(t.style, {
-      position: "fixed", bottom: "20px", right: "20px", background: "#0f172a",
+      position: "fixed", bottom: "20px", right: "20px", background: "#0b3b5c",
       color: "#fff", padding: "12px 18px", borderRadius: "8px", zIndex: 200,
       boxShadow: "0 8px 20px rgba(0,0,0,.25)"
     });
@@ -24,7 +24,7 @@ const UI = (() => {
   }
 
   // Generic modal form. fields: [{name,label,type,options?,required?,full?}]
-  // onSubmit(values) returns an error string or null.
+  // onSubmit(values) returns an error string, or null on success.
   function openForm({ title, fields, values = {}, onSubmit }) {
     const back = document.createElement("div");
     back.className = "modal-backdrop";
@@ -40,7 +40,7 @@ const UI = (() => {
         control = `<textarea name="${f.name}" rows="2">${esc(val)}</textarea>`;
       } else {
         control = `<input name="${f.name}" type="${f.type || "text"}" value="${esc(val)}"
-          ${f.required ? "required" : ""} ${f.readonly ? "readonly" : ""} ${f.min !== undefined ? `min="${f.min}"` : ""} ${f.step ? `step="${f.step}"` : ""}>`;
+          ${f.required ? "required" : ""} ${f.min !== undefined ? `min="${f.min}"` : ""} ${f.step ? `step="${f.step}"` : ""}>`;
       }
       return `<label class="${f.full ? "full" : ""}">${esc(f.label)}${control}</label>`;
     }).join("");
@@ -83,7 +83,7 @@ const UI = (() => {
     if (confirm(msg)) onYes();
   }
 
-  // Print only a given element (uses the browser print dialog)
+  // Print only a given element using the browser print dialog
   function printElement(el) {
     const w = window.open("", "_blank", "width=900,height=700");
     w.document.write(`<html><head><title>Print</title><link rel="stylesheet" href="css/style.css"></head><body style="background:#fff">${el.outerHTML}</body></html>`);
@@ -95,7 +95,7 @@ const UI = (() => {
     return `<span class="badge badge-${color}">${esc(text)}</span>`;
   }
 
-  // Search filter: returns true if any value of row contains query
+  // Search filter: true if any field of the row contains the query
   function matches(row, q) {
     if (!q) return true;
     q = q.toLowerCase();

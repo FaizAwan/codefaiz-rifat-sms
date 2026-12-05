@@ -1,23 +1,27 @@
 /* ==========================================================
-   db.js - Data layer
-   Stores six tables in localStorage: students, classes,
-   attendance, fees, exams, results. Also holds users and
-   all the calculation helpers (fee totals, attendance %,
-   exam marks, grades) so every page uses the same math.
+   db.js - Data layer for MediCore Hospital
+   Tables in localStorage: departments, patients, doctors,
+   staff, appointments, records (medical), billing (invoices),
+   pharmacy, labTests, emergency, plus users.
+   Every calculation (bill totals, lab flags, attendance %)
+   lives here so all screens show the same numbers.
    ========================================================== */
 
 const DB = (() => {
-  const KEY = "educore_db_v1";
+  const KEY = "medicore_db_v1";
 
-  // Empty database template
   const emptyDB = () => ({
-    users: [],       // login accounts (password stored as hash only)
-    students: [],    // admissions
-    classes: [],
-    attendance: [],  // one row per student per date
-    fees: [],        // fee challans
-    exams: [],
-    results: []      // marks per student per exam
+    users: [],
+    departments: [],
+    patients: [],
+    doctors: [],
+    staff: [],
+    appointments: [],   // booking history; used for patient visit %
+    records: [],        // medical records (diagnosis, treatment)
+    billing: [],        // invoices with items paid/pending
+    pharmacy: [],       // medicine inventory and dispensing
+    labTests: [],       // lab orders and results
+    emergency: []       // emergency cases / triage
   });
 
   let data = null;
@@ -58,8 +62,8 @@ const DB = (() => {
     return {
       id: uid("u"),
       username,
-      role,              // admin | teacher | student | parent
-      linkedId: linkedId || null, // student id for student/parent accounts
+      role,                       // admin | teacher | student | parent
+      linkedId: linkedId || null, // patient id for patient/family accounts
       salt,
       passwordHash: await hashPassword(password, salt)
     };
@@ -69,65 +73,97 @@ const DB = (() => {
   async function seed() {
     const today = new Date();
     const fmt = d => d.toISOString().slice(0, 10);
+    const daysAgo = n => { const d = new Date(today); d.setDate(today.getDate() - n); return fmt(d); };
+    const daysAhead = n => { const d = new Date(today); d.setDate(today.getDate() + n); return fmt(d); };
 
-    // Classes
-    data.classes = [
-      { id: "c1", name: "Grade 8", section: "A", teacher: "Mr. Ali Raza", room: "101", capacity: 40 },
-      { id: "c2", name: "Grade 9", section: "B", teacher: "Ms. Sara Khan", room: "205", capacity: 40 },
-      { id: "c3", name: "Grade 10", section: "A", teacher: "Mr. Bilal Ahmed", room: "310", capacity: 35 }
+    data.departments = [
+      { id: "d1", name: "Cardiology", head: "Dr. Imran Qureshi", floor: "2nd", beds: 30, phone: "1001" },
+      { id: "d2", name: "Pediatrics", head: "Dr. Ayesha Malik", floor: "1st", beds: 24, phone: "1002" },
+      { id: "d3", name: "Orthopedics", head: "Dr. Kamran Ali", floor: "3rd", beds: 20, phone: "1003" },
+      { id: "d4", name: "Emergency", head: "Dr. Sara Lodhi", floor: "Ground", beds: 15, phone: "1911" }
     ];
 
-    // Students (admissions)
-    data.students = [
-      { id: "S001", name: "Ahmed Hassan", gender: "Male", dob: "2011-03-14", classId: "c1", parentName: "Hassan Malik", phone: "0300-1111111", address: "Lahore", admittedOn: "2023-04-01" },
-      { id: "S002", name: "Fatima Noor", gender: "Female", dob: "2010-07-22", classId: "c2", parentName: "Noor Ahmad", phone: "0301-2222222", address: "Karachi", admittedOn: "2023-04-01" },
-      { id: "S003", name: "Usman Tariq", gender: "Male", dob: "2009-11-05", classId: "c3", parentName: "Tariq Mehmood", phone: "0302-3333333", address: "Islamabad", admittedOn: "2023-04-02" },
-      { id: "S004", name: "Zara Iqbal", gender: "Female", dob: "2011-01-30", classId: "c1", parentName: "Iqbal Shah", phone: "0303-4444444", address: "Lahore", admittedOn: "2023-04-02" }
+    data.doctors = [
+      { id: "D01", name: "Dr. Imran Qureshi", departmentId: "d1", specialty: "Cardiologist", phone: "0300-5550101", fee: 2000, status: "Active" },
+      { id: "D02", name: "Dr. Ayesha Malik", departmentId: "d2", specialty: "Pediatrician", phone: "0300-5550102", fee: 1500, status: "Active" },
+      { id: "D03", name: "Dr. Kamran Ali", departmentId: "d3", specialty: "Orthopedic Surgeon", phone: "0300-5550103", fee: 2500, status: "On Leave" }
     ];
 
-    // Attendance for the last 10 school days (present / absent / leave)
-    const statuses = ["Present", "Present", "Present", "Absent", "Present", "Leave", "Present", "Present", "Absent", "Present"];
-    for (let i = 0; i < 10; i++) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - (10 - i));
-      data.students.forEach((s, idx) => {
-        const st = (idx === 1 && i % 4 === 0) ? "Absent" : statuses[(i + idx) % statuses.length];
-        data.attendance.push({ id: uid("a"), studentId: s.id, date: fmt(d), status: st });
-      });
-    }
-
-    // Fees (challans). Status is computed later from paid amount and due date.
-    const due1 = fmt(new Date(today.getFullYear(), today.getMonth() - 1, 10));
-    const due2 = fmt(new Date(today.getFullYear(), today.getMonth() + 1, 10));
-    data.students.forEach((s, idx) => {
-      data.fees.push({ id: uid("f"), challanNo: "CH-" + (1001 + idx * 2), studentId: s.id, month: "Last Month", feeType: "Tuition", amount: 5000, paid: 5000, dueDate: due1 });
-      data.fees.push({ id: uid("f"), challanNo: "CH-" + (1002 + idx * 2), studentId: s.id, month: "This Month", feeType: "Tuition + Transport", amount: 6500, paid: idx % 2 === 0 ? 3000 : 0, dueDate: due2 });
-    });
-
-    // Exams
-    data.exams = [
-      { id: "e1", name: "Mid Term 2024", classId: "c1", subject: "Mathematics", date: "2024-09-10", totalMarks: 100, passMarks: 40 },
-      { id: "e2", name: "Mid Term 2024", classId: "c1", subject: "English", date: "2024-09-12", totalMarks: 100, passMarks: 40 },
-      { id: "e3", name: "Mid Term 2024", classId: "c2", subject: "Science", date: "2024-09-11", totalMarks: 100, passMarks: 40 },
-      { id: "e4", name: "Mid Term 2024", classId: "c3", subject: "Mathematics", date: "2024-09-13", totalMarks: 100, passMarks: 40 }
+    data.staff = [
+      { id: "ST1", name: "Nadia Yousaf", role: "Nurse", departmentId: "d4", shift: "Morning", phone: "0301-6660001", status: "Active" },
+      { id: "ST2", name: "Bilal Hussain", role: "Lab Technician", departmentId: "d4", shift: "Night", phone: "0301-6660002", status: "Active" },
+      { id: "ST3", name: "Hina Rafiq", role: "Pharmacist", departmentId: "d1", shift: "Evening", phone: "0301-6660003", status: "Active" }
     ];
 
-    // Results (marks obtained per student per exam)
-    data.results = [
-      { id: uid("r"), examId: "e1", studentId: "S001", marks: 78 },
-      { id: uid("r"), examId: "e2", studentId: "S001", marks: 64 },
-      { id: uid("r"), examId: "e1", studentId: "S004", marks: 91 },
-      { id: uid("r"), examId: "e2", studentId: "S004", marks: 55 },
-      { id: uid("r"), examId: "e3", studentId: "S002", marks: 33 },
-      { id: uid("r"), examId: "e4", studentId: "S003", marks: 85 }
+    data.patients = [
+      { id: "P001", name: "Ahmed Hassan", gender: "Male", dob: "1985-03-14", bloodGroup: "B+", phone: "0300-1111111", address: "Lahore", guardian: "Hassan Malik", allergies: "Penicillin", registeredOn: "2024-01-05" },
+      { id: "P002", name: "Fatima Noor", gender: "Female", dob: "2018-07-22", bloodGroup: "O+", phone: "0301-2222222", address: "Karachi", guardian: "Noor Ahmad", allergies: "None", registeredOn: "2024-02-10" },
+      { id: "P003", name: "Usman Tariq", gender: "Male", dob: "1970-11-05", bloodGroup: "A-", phone: "0302-3333333", address: "Islamabad", guardian: "Tariq Mehmood", allergies: "Aspirin", registeredOn: "2024-03-01" },
+      { id: "P004", name: "Zara Iqbal", gender: "Female", dob: "1992-01-30", bloodGroup: "AB+", phone: "0303-4444444", address: "Lahore", guardian: "Iqbal Shah", allergies: "None", registeredOn: "2024-03-18" }
     ];
 
-    // Users. Passwords are hashed, never stored in plain text.
+    // Appointments (past and upcoming). Status: Completed, Missed, Scheduled, Cancelled
+    data.appointments = [
+      { id: "A1", patientId: "P001", doctorId: "D01", date: daysAgo(30), time: "10:00", reason: "Chest pain check", status: "Completed" },
+      { id: "A2", patientId: "P001", doctorId: "D01", date: daysAgo(14), time: "11:00", reason: "ECG follow-up", status: "Completed" },
+      { id: "A3", patientId: "P001", doctorId: "D01", date: daysAgo(3), time: "09:30", reason: "Blood pressure", status: "Missed" },
+      { id: "A4", patientId: "P001", doctorId: "D01", date: daysAhead(5), time: "10:30", reason: "Routine review", status: "Scheduled" },
+      { id: "A5", patientId: "P002", doctorId: "D02", date: daysAgo(10), time: "14:00", reason: "Fever", status: "Completed" },
+      { id: "A6", patientId: "P003", doctorId: "D03", date: daysAgo(7), time: "12:00", reason: "Knee pain", status: "Completed" },
+      { id: "A7", patientId: "P004", doctorId: "D02", date: daysAhead(2), time: "16:00", reason: "Vaccination", status: "Scheduled" }
+    ];
+
+    data.records = [
+      { id: "R1", patientId: "P001", date: daysAgo(30), doctorId: "D01", diagnosis: "Hypertension (Stage 1)", treatment: "Lifestyle changes, Amlodipine 5mg", notes: "Reduce salt intake" },
+      { id: "R2", patientId: "P002", date: daysAgo(10), doctorId: "D02", diagnosis: "Viral fever", treatment: "Paracetamol, fluids", notes: "Rest for 3 days" },
+      { id: "R3", patientId: "P003", date: daysAgo(7), doctorId: "D03", diagnosis: "Osteoarthritis (knee)", treatment: "Physiotherapy", notes: "Review in 4 weeks" }
+    ];
+
+    data.pharmacy = [
+      { id: "M1", name: "Amlodipine 5mg", category: "Tablet", stock: 120, unitPrice: 12, reorderLevel: 30, expiry: daysAhead(400) },
+      { id: "M2", name: "Paracetamol 500mg", category: "Tablet", stock: 18, unitPrice: 4, reorderLevel: 25, expiry: daysAhead(200) },
+      { id: "M3", name: "Amoxicillin 250mg", category: "Capsule", stock: 60, unitPrice: 20, reorderLevel: 20, expiry: daysAhead(15) },
+      { id: "M4", name: "Insulin Glargine", category: "Injection", stock: 25, unitPrice: 1800, reorderLevel: 10, expiry: daysAhead(300) }
+    ];
+
+    // Billing: each invoice has items; totals are computed, not stored.
+    data.billing = [
+      { id: "B1", invoiceNo: "INV-1001", patientId: "P001", date: daysAgo(30), items: [
+        { desc: "Consultation - Cardiology", qty: 1, price: 2000 },
+        { desc: "ECG test", qty: 1, price: 1200 }
+      ], discount: 0, tax: 0, paid: 3200 },
+      { id: "B2", invoiceNo: "INV-1002", patientId: "P001", date: daysAgo(14), items: [
+        { desc: "Consultation - Cardiology", qty: 1, price: 2000 },
+        { desc: "Amlodipine 5mg", qty: 30, price: 12 }
+      ], discount: 100, tax: 0, paid: 0 },
+      { id: "B3", invoiceNo: "INV-1003", patientId: "P002", date: daysAgo(10), items: [
+        { desc: "Consultation - Pediatrics", qty: 1, price: 1500 },
+        { desc: "Paracetamol 500mg", qty: 10, price: 4 }
+      ], discount: 0, tax: 0, paid: 1540 },
+      { id: "B4", invoiceNo: "INV-1004", patientId: "P003", date: daysAgo(7), items: [
+        { desc: "Consultation - Orthopedics", qty: 1, price: 2500 },
+        { desc: "Physiotherapy session", qty: 4, price: 800 }
+      ], discount: 200, tax: 0, paid: 0 }
+    ];
+
+    // Lab tests. Results stored with normal ranges so flags are calculated.
+    data.labTests = [
+      { id: "L1", patientId: "P001", testName: "Lipid Profile - LDL", date: daysAgo(14), result: 165, unit: "mg/dL", min: 0, max: 130, status: "Completed" },
+      { id: "L2", patientId: "P001", testName: "Fasting Blood Sugar", date: daysAgo(14), result: 96, unit: "mg/dL", min: 70, max: 99, status: "Completed" },
+      { id: "L3", patientId: "P002", testName: "Hemoglobin", date: daysAgo(10), result: 10.8, unit: "g/dL", min: 11.5, max: 15.5, status: "Completed" },
+      { id: "L4", patientId: "P003", testName: "Uric Acid", date: daysAgo(2), result: null, unit: "mg/dL", min: 3.5, max: 7.2, status: "Pending" }
+    ];
+
+    data.emergency = [
+      { id: "E1", patientName: "Unknown Male (approx 40)", arrival: daysAgo(1), triage: "Critical", complaint: "Road accident, bleeding", bedNo: "ER-2", doctorId: "D01", outcome: "Admitted to ICU", status: "Closed" },
+      { id: "E2", patientName: "Rabia Shah", arrival: daysAgo(0), triage: "Urgent", complaint: "Severe abdominal pain", bedNo: "ER-5", doctorId: "D02", outcome: "", status: "Under Treatment" }
+    ];
+
     data.users = [
       await makeUser("admin", "admin123", "admin"),
-      await makeUser("teacher1", "teacher123", "teacher"),
-      await makeUser("S001", "student123", "student", "S001"),
-      await makeUser("parent1", "parent123", "parent", "S001")
+      await makeUser("doctor1", "doctor123", "teacher"),
+      await makeUser("P001", "patient123", "student", "P001"),
+      await makeUser("family1", "family123", "parent", "P001")
     ];
   }
 
@@ -135,7 +171,7 @@ const DB = (() => {
   function list(table) { return load()[table]; }
   function get(table, id) { return list(table).find(r => r.id === id) || null; }
   function insert(table, row) {
-    row.id = row.id || uid(table[0]);
+    row.id = row.id || uid(table[0].toUpperCase());
     list(table).push(row);
     save();
     return row;
@@ -158,95 +194,79 @@ const DB = (() => {
 
   // ---------- Calculations (single source of truth) ----------
 
-  // Fee status for one challan: Paid / Partial / Overdue / Unpaid
-  function feeStatus(f) {
-    if (f.paid >= f.amount) return "Paid";
-    const overdue = new Date(f.dueDate) < new Date(new Date().toISOString().slice(0, 10));
-    if (f.paid > 0) return overdue ? "Overdue" : "Partial";
-    return overdue ? "Overdue" : "Unpaid";
+  // Invoice subtotal, net total, balance and status
+  function invoiceTotals(inv) {
+    const subtotal = inv.items.reduce((s, i) => s + i.qty * i.price, 0);
+    const taxAmt = Math.round(subtotal * (inv.tax || 0)) / 100;
+    const total = Math.max(0, subtotal - (inv.discount || 0) + taxAmt);
+    const balance = Math.max(0, total - (inv.paid || 0));
+    return { subtotal, taxAmt, total, paid: inv.paid || 0, balance };
   }
-  // Pending amount for one challan
-  function feePending(f) { return Math.max(0, f.amount - f.paid); }
-
-  // Totals across a set of challans
-  function feeTotals(fees) {
-    return fees.reduce((t, f) => {
-      t.amount += f.amount;
-      t.paid += f.paid;
-      t.pending += feePending(f);
+  function invoiceStatus(inv) {
+    const t = invoiceTotals(inv);
+    if (t.balance === 0) return "Paid";
+    if (t.paid > 0) return "Partial";
+    return "Unpaid";
+  }
+  // Totals across many invoices
+  function billingTotals(invoices) {
+    return invoices.reduce((t, inv) => {
+      const x = invoiceTotals(inv);
+      t.billed += x.total; t.paid += x.paid; t.balance += x.balance;
       return t;
-    }, { amount: 0, paid: 0, pending: 0 });
+    }, { billed: 0, paid: 0, balance: 0 });
   }
 
-  // Attendance % = present days / total recorded days * 100
-  // Leave counts as "attended" for percentage purposes (excused); only Absent reduces it.
-  function attendancePct(studentId) {
-    const rows = list("attendance").filter(a => a.studentId === studentId);
+  // Patient visit attendance % = attended (Completed) / (Completed + Missed) * 100
+  // Scheduled and Cancelled are not counted yet.
+  function visitPct(patientId) {
+    const rows = list("appointments").filter(a => a.patientId === patientId && (a.status === "Completed" || a.status === "Missed"));
     if (rows.length === 0) return null;
-    const attended = rows.filter(a => a.status !== "Absent").length;
-    return Math.round((attended / rows.length) * 1000) / 10; // one decimal
+    const attended = rows.filter(a => a.status === "Completed").length;
+    return Math.round((attended / rows.length) * 1000) / 10;
   }
-  function attendanceCounts(studentId) {
-    const rows = list("attendance").filter(a => a.studentId === studentId);
+  function visitCounts(patientId) {
+    const rows = list("appointments").filter(a => a.patientId === patientId);
     return {
       total: rows.length,
-      present: rows.filter(a => a.status === "Present").length,
-      absent: rows.filter(a => a.status === "Absent").length,
-      leave: rows.filter(a => a.status === "Leave").length
+      completed: rows.filter(a => a.status === "Completed").length,
+      missed: rows.filter(a => a.status === "Missed").length,
+      scheduled: rows.filter(a => a.status === "Scheduled").length
     };
   }
 
-  // Grade from percentage
-  function grade(pct) {
-    if (pct >= 90) return "A+";
-    if (pct >= 80) return "A";
-    if (pct >= 70) return "B";
-    if (pct >= 60) return "C";
-    if (pct >= 50) return "D";
-    if (pct >= 40) return "E";
-    return "F";
+  // Lab flag from result and normal range
+  function labFlag(t) {
+    if (t.result === null || t.result === undefined) return "Pending";
+    if (t.result < t.min) return "Low";
+    if (t.result > t.max) return "High";
+    return "Normal";
   }
 
-  // Result for one student in one exam
-  function examResult(studentId, examId) {
-    const exam = get("exams", examId);
-    const r = list("results").find(x => x.studentId === studentId && x.examId === examId);
-    if (!exam || !r) return null;
-    const pct = Math.round((r.marks / exam.totalMarks) * 1000) / 10;
-    return {
-      subject: exam.subject,
-      totalMarks: exam.totalMarks,
-      passMarks: exam.passMarks,
-      marks: r.marks,
-      percentage: pct,
-      grade: grade(pct),
-      status: r.marks >= exam.passMarks ? "Pass" : "Fail"
-    };
+  // Pharmacy: low stock and expiry warnings
+  function pharmacyAlert(m) {
+    const expiresSoon = new Date(m.expiry) < new Date(Date.now() + 30 * 86400000);
+    if (m.stock <= m.reorderLevel) return "Reorder";
+    if (expiresSoon) return "Expiring";
+    return "OK";
   }
 
-  // Full result card for a student across all exams they have results for
-  function resultCard(studentId) {
-    const rows = list("results").filter(r => r.studentId === studentId);
-    const items = rows.map(r => ({ exam: get("exams", r.examId), ...examResult(studentId, r.examId) }));
-    const totalObtained = items.reduce((s, i) => s + i.marks, 0);
-    const totalMax = items.reduce((s, i) => s + i.totalMarks, 0);
-    const pct = totalMax ? Math.round((totalObtained / totalMax) * 1000) / 10 : 0;
-    return { items, totalObtained, totalMax, percentage: pct, grade: grade(pct), overall: items.every(i => i.status === "Pass") ? "Pass" : "Fail" };
+  function patientName(id) {
+    const p = get("patients", id);
+    return p ? p.name : "-";
   }
-
-  // Class name helper
-  function className(classId) {
-    const c = get("classes", classId);
-    return c ? `${c.name} - ${c.section}` : "-";
+  function doctorName(id) {
+    const d = get("doctors", id);
+    return d ? d.name : "-";
   }
-  function studentName(studentId) {
-    const s = get("students", studentId);
-    return s ? s.name : "-";
+  function departmentName(id) {
+    const d = get("departments", id);
+    return d ? d.name : "-";
   }
 
   return {
     load, save, list, get, insert, update, remove, reset, uid, hashPassword,
-    makeUser, feeStatus, feePending, feeTotals, attendancePct, attendanceCounts,
-    grade, examResult, resultCard, className, studentName
+    makeUser, invoiceTotals, invoiceStatus, billingTotals, visitPct, visitCounts,
+    labFlag, pharmacyAlert, patientName, doctorName, departmentName
   };
 })();

@@ -1,11 +1,11 @@
 /* ==========================================================
-   auth.js - Login, session, and routing to the right dashboard
-   The session only stores the user id and role, never the
-   password. Logout clears the session.
+   auth.js - Login, session, logout and page protection.
+   The session stores only user id, role and linked patient id.
+   Passwords are checked by comparing salted SHA-256 hashes.
    ========================================================== */
 
 const Auth = (() => {
-  const SESSION_KEY = "educore_session";
+  const SESSION_KEY = "medicore_session";
 
   function current() {
     const raw = sessionStorage.getItem(SESSION_KEY);
@@ -18,7 +18,9 @@ const Auth = (() => {
     if (!user) return { ok: false, msg: "Invalid username or password." };
     const hash = await DB.hashPassword(password, user.salt);
     if (hash !== user.passwordHash) return { ok: false, msg: "Invalid username or password." };
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ id: user.id, role: user.role, username: user.username, linkedId: user.linkedId }));
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({
+      id: user.id, role: user.role, username: user.username, linkedId: user.linkedId
+    }));
     return { ok: true };
   }
 
@@ -27,7 +29,7 @@ const Auth = (() => {
     location.href = "index.html";
   }
 
-  // Protect pages: redirect to login if no session or wrong role
+  // Protect a page: redirect to login if not signed in or wrong role
   function requireRole(...roles) {
     const s = current();
     if (!s || (roles.length && !roles.includes(s.role))) {
@@ -40,14 +42,12 @@ const Auth = (() => {
   return { login, logout, current, requireRole };
 })();
 
-// ---- Login page wiring (only runs on index.html) ----
+// ---- Login page wiring (runs only on index.html) ----
 document.addEventListener("DOMContentLoaded", () => {
   const form = document.getElementById("loginForm");
   if (!form) return;
 
-  // Already logged in? Go straight to the dashboard
-  const s = Auth.current();
-  if (s) { location.href = "app.html"; return; }
+  if (Auth.current()) { location.href = "app.html"; return; }
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();

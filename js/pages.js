@@ -1,31 +1,30 @@
 /* ==========================================================
-   pages.js - Every screen in the system.
-   Each page is a function that renders HTML into #content.
-   Admin/teacher get add/edit/delete/search. Student/parent
-   get read-only screens limited to their own data.
+   pages.js - Every screen in the hospital system.
+   Each page is a function that draws HTML into #content.
+   Staff get add/edit/delete/search; patients and family get
+   read-only views limited to their own linked patient.
    ========================================================== */
 
 const Pages = (() => {
   const { esc, toast, openForm, confirmBox, printElement, badge, matches } = UI;
   const today = () => new Date().toISOString().slice(0, 10);
+  const money = n => "Rs " + Number(n || 0).toLocaleString();
 
-  // Shared search + table layout
-  function searchBar(id, placeholder, addLabel) {
+  function searchBar(placeholder, addLabel) {
     return `
       <div class="toolbar no-print">
-        <div class="search"><input id="${id}" type="search" placeholder="${placeholder}"></div>
+        <div class="search"><input id="q" type="search" placeholder="${placeholder}"></div>
         ${addLabel ? `<button class="btn btn-primary" id="addBtn">+ ${addLabel}</button>` : ""}
       </div>`;
   }
 
-  // Generic "list page" builder used by most CRUD screens.
-  // cfg: { title, table, columns:[{label, render(row)}], search(row), fields, canEdit, onAdd... }
+  // Generic CRUD list builder used by most modules
   function listPage(cfg, el) {
     const canEdit = cfg.canEdit;
     el.innerHTML = `
       <h2>${cfg.title}</h2>
       <div class="card">
-        ${searchBar("q", "Search...", canEdit && cfg.fields ? cfg.addLabel || "Add" : "")}
+        ${searchBar("Search...", canEdit && cfg.fields ? cfg.addLabel || "Add" : "")}
         <div class="table-wrap"><table>
           <thead><tr>${cfg.columns.map(c => `<th>${c.label}</th>`).join("")}${canEdit ? "<th>Actions</th>" : ""}</tr></thead>
           <tbody id="rows"></tbody>
@@ -57,7 +56,7 @@ const Pages = (() => {
         title: "Edit " + cfg.itemName,
         fields: cfg.fields(),
         values: row,
-        onSubmit: (v) => { const err = cfg.validate ? cfg.validate(v, id) : null; if (err) return err; cfg.onSave(v, id); draw(); return null; }
+        onSubmit: v => { const err = cfg.validate ? cfg.validate(v, id) : null; if (err) return err; cfg.onSave(v, id); draw(); return null; }
       });
     };
 
@@ -65,494 +64,606 @@ const Pages = (() => {
       el.querySelector("#addBtn").onclick = () => openForm({
         title: "Add " + cfg.itemName,
         fields: cfg.fields(),
-        onSubmit: (v) => { const err = cfg.validate ? cfg.validate(v, null) : null; if (err) return err; cfg.onSave(v, null); draw(); return null; }
+        onSubmit: v => { const err = cfg.validate ? cfg.validate(v, null) : null; if (err) return err; cfg.onSave(v, null); draw(); return null; }
       });
     }
     el.querySelector("#q").addEventListener("input", draw);
     draw();
   }
 
-  // ---------- Dashboard (admin / teacher) ----------
-  function dashboard(el) {
-    const students = DB.list("students");
-    const fees = DB.list("fees");
-    const t = DB.feeTotals(fees);
-    const att = DB.list("attendance");
-    const presentPct = att.length ? Math.round((att.filter(a => a.status !== "Absent").length / att.length) * 1000) / 10 : 0;
-    const overdueCount = fees.filter(f => DB.feeStatus(f) === "Overdue").length;
+  const deptOptions = () => DB.list("departments").map(d => ({ value: d.id, label: d.name }));
+  const doctorOptions = () => DB.list("doctors").map(d => ({ value: d.id, label: d.name }));
+  const patientOptions = () => DB.list("patients").map(p => ({ value: p.id, label: p.name + " (" + p.id + ")" }));
+
+  // Small progress bar for visit attendance %
+  function visitBar(patientId) {
+    const p = DB.visitPct(patientId);
+    if (p === null) return "<span class='muted'>No visits</span>";
+    return `<div style="display:flex;gap:8px;align-items:center"><div class="progress" style="flex:1"><span style="width:${p}%"></span></div>${p}%</div>`;
+  }
+
+  // ---------- Dashboard ----------
+  function dashboard(el, isAdmin) {
+    const patients = DB.list("patients");
+    const appts = DB.list("appointments");
+    const bills = DB.billingTotals(DB.list("billing"));
+    const pharm = DB.list("pharmacy");
+    const labs = DB.list("labTests");
+    const emerg = DB.list("emergency").filter(e => e.status !== "Closed");
+    const lowStock = pharm.filter(m => DB.pharmacyAlert(m) !== "OK").length;
+    const scheduled = appts.filter(a => a.status === "Scheduled").length;
 
     el.innerHTML = `
-      <div class="topbar no-print"><h2>Dashboard</h2>
-        <button class="btn btn-primary" id="printReport">🖨 Print Report</button></div>
+      <div class="topbar no-print"><h2>Hospital Dashboard</h2>
+        ${isAdmin ? `<button class="btn btn-primary" id="printReport">🖨 Print Report</button>` : ""}</div>
       <div class="stats-grid">
-        <div class="stat"><div class="label">Total Students</div><div class="value">${students.length}</div></div>
-        <div class="stat green"><div class="label">Total Classes</div><div class="value">${DB.list("classes").length}</div></div>
-        <div class="stat orange"><div class="label">Attendance Rate</div><div class="value">${presentPct}%</div></div>
-        <div class="stat green"><div class="label">Fees Collected</div><div class="value">Rs ${t.paid.toLocaleString()}</div></div>
-        <div class="stat red"><div class="label">Fees Pending</div><div class="value">Rs ${t.pending.toLocaleString()}</div></div>
-        <div class="stat red"><div class="label">Overdue Challans</div><div class="value">${overdueCount}</div></div>
+        <div class="stat"><div class="label">Total Patients</div><div class="value">${patients.length}</div></div>
+        <div class="stat green"><div class="label">Doctors</div><div class="value">${DB.list("doctors").length}</div></div>
+        <div class="stat"><div class="label">Staff</div><div class="value">${DB.list("staff").length}</div></div>
+        <div class="stat orange"><div class="label">Upcoming Appointments</div><div class="value">${scheduled}</div></div>
+        <div class="stat green"><div class="label">Revenue Collected</div><div class="value">${money(bills.paid)}</div></div>
+        <div class="stat red"><div class="label">Bills Outstanding</div><div class="value">${money(bills.balance)}</div></div>
+        <div class="stat red"><div class="label">Emergency (Active)</div><div class="value">${emerg.length}</div></div>
+        <div class="stat orange"><div class="label">Pharmacy Alerts</div><div class="value">${lowStock}</div></div>
+        <div class="stat"><div class="label">Lab Tests Pending</div><div class="value">${labs.filter(l => l.status === "Pending").length}</div></div>
       </div>
       <div class="card">
-        <h3>Recent Students</h3>
+        <h3>Patients Overview</h3>
         <div class="table-wrap"><table>
-          <thead><tr><th>ID</th><th>Name</th><th>Class</th><th>Attendance</th></tr></thead>
-          <tbody>${students.slice(0, 6).map(s => `<tr>
-            <td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(DB.className(s.classId))}</td>
-            <td>${attBar(s.id)}</td></tr>`).join("")}</tbody>
+          <thead><tr><th>ID</th><th>Name</th><th>Blood</th><th>Visit Attendance</th></tr></thead>
+          <tbody>${patients.slice(0, 8).map(p => `<tr>
+            <td>${esc(p.id)}</td><td>${esc(p.name)}</td><td>${esc(p.bloodGroup)}</td><td>${visitBar(p.id)}</td></tr>`).join("")}</tbody>
         </table></div>
       </div>
       <div id="reportArea" class="hidden"></div>`;
 
-    el.querySelector("#printReport").onclick = () => {
-      el.querySelector("#reportArea").innerHTML = schoolReport(t, presentPct, students.length);
+    if (isAdmin) el.querySelector("#printReport").onclick = () => {
+      el.querySelector("#reportArea").innerHTML = hospitalReport(bills, patients.length);
       printElement(el.querySelector("#reportArea"));
     };
   }
 
-  function attBar(studentId) {
-    const p = DB.attendancePct(studentId);
-    if (p === null) return "<span class='muted'>No data</span>";
-    return `<div style="display:flex;gap:8px;align-items:center"><div class="progress" style="flex:1"><span style="width:${p}%"></span></div>${p}%</div>`;
-  }
-
-  function schoolReport(t, presentPct, n) {
+  function hospitalReport(bills, n) {
     return `<div class="print-area">
-      <h2>EduCore School</h2><div class="sub">School Summary Report - ${today()}</div>
+      <h2>MediCore Hospital</h2><div class="sub">Hospital Summary Report - ${today()}</div>
       <table>
-        <tr><th>Total Students</th><td>${n}</td></tr>
-        <tr><th>Total Classes</th><td>${DB.list("classes").length}</td></tr>
-        <tr><th>Attendance Rate</th><td>${presentPct}%</td></tr>
-        <tr><th>Total Fees Billed</th><td>Rs ${t.amount.toLocaleString()}</td></tr>
-        <tr><th>Total Collected</th><td>Rs ${t.paid.toLocaleString()}</td></tr>
-        <tr><th>Total Pending</th><td>Rs ${t.pending.toLocaleString()}</td></tr>
+        <tr><th>Total Patients</th><td>${n}</td></tr>
+        <tr><th>Departments</th><td>${DB.list("departments").length}</td></tr>
+        <tr><th>Doctors</th><td>${DB.list("doctors").length}</td></tr>
+        <tr><th>Total Billed</th><td>${money(bills.billed)}</td></tr>
+        <tr><th>Total Collected</th><td>${money(bills.paid)}</td></tr>
+        <tr><th>Total Outstanding</th><td>${money(bills.balance)}</td></tr>
       </table></div>`;
   }
 
-  // ---------- Admissions (students) ----------
-  function students(el, canEdit) {
+  // ---------- Departments ----------
+  function departments(el, canEdit) {
     listPage({
-      title: "Admissions (Students)", itemName: "Student", table: "students", canEdit, addLabel: "New Admission",
-      getRows: () => DB.list("students"),
-      searchable: r => ({ ...r, className: DB.className(r.classId) }),
+      title: "Hospital Departments", itemName: "Department", canEdit, addLabel: "New Department",
+      getRows: () => DB.list("departments"),
+      columns: [
+        { label: "Department", render: r => esc(r.name) },
+        { label: "Head", render: r => esc(r.head) },
+        { label: "Floor", render: r => esc(r.floor) },
+        { label: "Beds", render: r => esc(r.beds) },
+        { label: "Doctors", render: r => DB.list("doctors").filter(d => d.departmentId === r.id).length },
+        { label: "Extension", render: r => esc(r.phone) }
+      ],
+      fields: () => [
+        { name: "name", label: "Department Name", required: true },
+        { name: "head", label: "Head of Department", required: true },
+        { name: "floor", label: "Floor" },
+        { name: "beds", label: "Total Beds", type: "number", min: 0, required: true },
+        { name: "phone", label: "Extension" }
+      ],
+      onSave: (v, id) => id ? DB.update("departments", id, v) : DB.insert("departments", v),
+      onDelete: id => {
+        if (DB.list("doctors").some(d => d.departmentId === id)) { alert("Cannot delete: doctors are assigned to this department."); return; }
+        DB.remove("departments", id);
+      }
+    }, el);
+  }
+
+  // ---------- Doctors ----------
+  function doctors(el, canEdit) {
+    listPage({
+      title: "Doctors", itemName: "Doctor", canEdit, addLabel: "New Doctor",
+      getRows: () => DB.list("doctors"),
+      searchable: r => ({ ...r, dept: DB.departmentName(r.departmentId) }),
+      columns: [
+        { label: "ID", render: r => esc(r.id) },
+        { label: "Name", render: r => esc(r.name) },
+        { label: "Specialty", render: r => esc(r.specialty) },
+        { label: "Department", render: r => esc(DB.departmentName(r.departmentId)) },
+        { label: "Consultation Fee", render: r => money(r.fee) },
+        { label: "Phone", render: r => esc(r.phone) },
+        { label: "Status", render: r => badge(r.status, r.status === "Active" ? "green" : "orange") }
+      ],
+      fields: () => [
+        { name: "id", label: "Doctor ID", required: true },
+        { name: "name", label: "Full Name", required: true },
+        { name: "departmentId", label: "Department", type: "select", required: true, options: deptOptions() },
+        { name: "specialty", label: "Specialty", required: true },
+        { name: "fee", label: "Consultation Fee (Rs)", type: "number", min: 0, required: true },
+        { name: "phone", label: "Phone" },
+        { name: "status", label: "Status", type: "select", required: true, options: [{ value: "Active", label: "Active" }, { value: "On Leave", label: "On Leave" }] }
+      ],
+      validate: (v, id) => (!id && DB.get("doctors", v.id)) ? "Doctor ID already exists." : null,
+      onSave: (v, id) => id ? DB.update("doctors", id, v) : DB.insert("doctors", v),
+      onDelete: id => {
+        if (DB.list("appointments").some(a => a.doctorId === id && a.status === "Scheduled")) { alert("Cannot delete: doctor has scheduled appointments."); return; }
+        DB.remove("doctors", id);
+      }
+    }, el);
+  }
+
+  // ---------- Staff ----------
+  function staff(el, canEdit) {
+    listPage({
+      title: "Hospital Staff", itemName: "Staff Member", canEdit, addLabel: "New Staff",
+      getRows: () => DB.list("staff"),
+      columns: [
+        { label: "ID", render: r => esc(r.id) },
+        { label: "Name", render: r => esc(r.name) },
+        { label: "Role", render: r => esc(r.role) },
+        { label: "Department", render: r => esc(DB.departmentName(r.departmentId)) },
+        { label: "Shift", render: r => esc(r.shift) },
+        { label: "Phone", render: r => esc(r.phone) },
+        { label: "Status", render: r => badge(r.status, r.status === "Active" ? "green" : "orange") }
+      ],
+      fields: () => [
+        { name: "id", label: "Staff ID", required: true },
+        { name: "name", label: "Full Name", required: true },
+        { name: "role", label: "Role", type: "select", required: true, options: ["Nurse", "Lab Technician", "Pharmacist", "Receptionist", "Accountant", "Admin Officer"].map(x => ({ value: x, label: x })) },
+        { name: "departmentId", label: "Department", type: "select", required: true, options: deptOptions() },
+        { name: "shift", label: "Shift", type: "select", required: true, options: ["Morning", "Evening", "Night"].map(x => ({ value: x, label: x })) },
+        { name: "phone", label: "Phone" },
+        { name: "status", label: "Status", type: "select", required: true, options: [{ value: "Active", label: "Active" }, { value: "On Leave", label: "On Leave" }] }
+      ],
+      onSave: (v, id) => id ? DB.update("staff", id, v) : DB.insert("staff", v),
+      onDelete: id => DB.remove("staff", id)
+    }, el);
+  }
+
+  // ---------- Patients ----------
+  function patients(el, canEdit) {
+    listPage({
+      title: "Patients", itemName: "Patient", canEdit, addLabel: "Register Patient",
+      getRows: () => DB.list("patients"),
       columns: [
         { label: "ID", render: r => esc(r.id) },
         { label: "Name", render: r => esc(r.name) },
         { label: "Gender", render: r => esc(r.gender) },
-        { label: "Class", render: r => esc(DB.className(r.classId)) },
-        { label: "Parent", render: r => esc(r.parentName) },
+        { label: "Age", render: r => age(r.dob) },
+        { label: "Blood", render: r => esc(r.bloodGroup) },
+        { label: "Allergies", render: r => esc(r.allergies) },
         { label: "Phone", render: r => esc(r.phone) },
-        { label: "Attendance", render: r => attBar(r.id) }
+        { label: "Visit Attendance", render: r => visitBar(r.id) }
       ],
       fields: () => [
-        { name: "id", label: "Student ID", required: true },
+        { name: "id", label: "Patient ID (MRN)", required: true },
         { name: "name", label: "Full Name", required: true },
-        { name: "gender", label: "Gender", type: "select", required: true, options: [{ value: "Male", label: "Male" }, { value: "Female", label: "Female" }] },
+        { name: "gender", label: "Gender", type: "select", required: true, options: [{ value: "Male", label: "Male" }, { value: "Female", label: "Female" }, { value: "Other", label: "Other" }] },
         { name: "dob", label: "Date of Birth", type: "date", required: true },
-        { name: "classId", label: "Class", type: "select", required: true, options: DB.list("classes").map(c => ({ value: c.id, label: c.name + " - " + c.section })) },
-        { name: "parentName", label: "Parent Name", required: true },
-        { name: "phone", label: "Phone" },
-        { name: "admittedOn", label: "Admitted On", type: "date", required: true },
+        { name: "bloodGroup", label: "Blood Group", type: "select", options: ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map(x => ({ value: x, label: x })) },
+        { name: "phone", label: "Phone", required: true },
+        { name: "guardian", label: "Guardian / Family Name" },
+        { name: "registeredOn", label: "Registered On", type: "date", required: true },
+        { name: "allergies", label: "Allergies", full: true },
         { name: "address", label: "Address", type: "textarea", full: true }
       ],
-      validate: (v, id) => {
-        if (!id && DB.get("students", v.id)) return "Student ID already exists.";
-        return null;
-      },
-      onSave: (v, id) => id ? DB.update("students", id, v) : DB.insert("students", v),
+      validate: (v, id) => (!id && DB.get("patients", v.id)) ? "Patient ID already exists." : null,
+      onSave: (v, id) => id ? DB.update("patients", id, v) : DB.insert("patients", v),
       onDelete: id => {
-        // Keep related data consistent: remove linked attendance, fees, results
-        DB.list("attendance").filter(a => a.studentId === id).forEach(a => DB.remove("attendance", a.id));
-        DB.list("fees").filter(f => f.studentId === id).forEach(f => DB.remove("fees", f.id));
-        DB.list("results").filter(r => r.studentId === id).forEach(r => DB.remove("results", r.id));
-        DB.remove("students", id);
+        ["appointments", "records", "billing", "labTests"].forEach(t =>
+          DB.list(t).filter(x => x.patientId === id).forEach(x => DB.remove(t, x.id)));
+        DB.remove("patients", id);
       }
     }, el);
   }
 
-  // ---------- Classes ----------
-  function classes(el, canEdit) {
+  function age(dob) {
+    const d = new Date(dob), n = new Date();
+    let a = n.getFullYear() - d.getFullYear();
+    if (n < new Date(n.getFullYear(), d.getMonth(), d.getDate())) a--;
+    return a;
+  }
+
+  // ---------- Appointments ----------
+  function appointments(el, canEdit) {
     listPage({
-      title: "Classes", itemName: "Class", table: "classes", canEdit, addLabel: "New Class",
-      getRows: () => DB.list("classes"),
+      title: "Appointments", itemName: "Appointment", canEdit, addLabel: "Book Appointment",
+      getRows: () => DB.list("appointments").sort((a, b) => b.date.localeCompare(a.date)),
+      searchable: r => ({ ...r, patient: DB.patientName(r.patientId), doctor: DB.doctorName(r.doctorId) }),
       columns: [
-        { label: "Class", render: r => esc(r.name) },
-        { label: "Section", render: r => esc(r.section) },
-        { label: "Class Teacher", render: r => esc(r.teacher) },
-        { label: "Room", render: r => esc(r.room) },
-        { label: "Students", render: r => DB.list("students").filter(s => s.classId === r.id).length },
-        { label: "Capacity", render: r => esc(r.capacity) }
+        { label: "Date", render: r => esc(r.date) },
+        { label: "Time", render: r => esc(r.time) },
+        { label: "Patient", render: r => esc(DB.patientName(r.patientId)) },
+        { label: "Doctor", render: r => esc(DB.doctorName(r.doctorId)) },
+        { label: "Reason", render: r => esc(r.reason) },
+        { label: "Status", render: r => badge(r.status, statusColor(r.status)) }
       ],
       fields: () => [
-        { name: "name", label: "Class Name", required: true },
-        { name: "section", label: "Section", required: true },
-        { name: "teacher", label: "Class Teacher" },
-        { name: "room", label: "Room" },
-        { name: "capacity", label: "Capacity", type: "number", min: 1, required: true }
+        { name: "patientId", label: "Patient", type: "select", required: true, options: patientOptions() },
+        { name: "doctorId", label: "Doctor", type: "select", required: true, options: doctorOptions() },
+        { name: "date", label: "Date", type: "date", required: true },
+        { name: "time", label: "Time", type: "time", required: true },
+        { name: "reason", label: "Reason", required: true, full: true },
+        { name: "status", label: "Status", type: "select", required: true, options: ["Scheduled", "Completed", "Missed", "Cancelled"].map(x => ({ value: x, label: x })) }
       ],
-      onSave: (v, id) => id ? DB.update("classes", id, v) : DB.insert("classes", v),
-      onDelete: id => {
-        if (DB.list("students").some(s => s.classId === id)) { alert("Cannot delete: students are enrolled in this class."); return; }
-        DB.remove("classes", id);
-      }
+      onSave: (v, id) => id ? DB.update("appointments", id, v) : DB.insert("appointments", v),
+      onDelete: id => DB.remove("appointments", id)
     }, el);
   }
 
-  // ---------- Attendance ----------
-  function attendance(el, canEdit) {
-    el.innerHTML = `
-      <h2>Attendance</h2>
-      <div class="card">
-        <div class="toolbar no-print">
-          <label>Date <input type="date" id="attDate" value="${today()}" style="width:auto"></label>
-          <label>Class <select id="attClass" style="width:auto"></select></label>
-        </div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Student</th><th>Status</th><th>Overall %</th><th>Counts (P / A / L)</th></tr></thead>
-          <tbody id="attRows"></tbody>
-        </table></div>
-        <p class="muted">Overall % = (Present + Leave) / Total days x 100</p>
-      </div>
-      <div class="card">
-        <h3>Attendance Records</h3>
-        ${searchBar("q", "Search by student or status...", canEdit ? "Add Record" : "")}
-        <div class="table-wrap"><table>
-          <thead><tr><th>Date</th><th>Student</th><th>Status</th>${canEdit ? "<th>Actions</th>" : ""}</tr></thead>
-          <tbody id="recRows"></tbody>
-        </table></div>
-      </div>`;
-
-    const cls = el.querySelector("#attClass");
-    cls.innerHTML = DB.list("classes").map(c => `<option value="${c.id}">${esc(c.name + " - " + c.section)}</option>`).join("");
-    const setStatus = (sid, date, status) => {
-      const existing = DB.list("attendance").find(a => a.studentId === sid && a.date === date);
-      if (existing) DB.update("attendance", existing.id, { status });
-      else DB.insert("attendance", { studentId: sid, date, status });
-    };
-
-    const drawDaily = () => {
-      const date = el.querySelector("#attDate").value;
-      const studs = DB.list("students").filter(s => s.classId === cls.value);
-      el.querySelector("#attRows").innerHTML = studs.length ? studs.map(s => {
-        const day = DB.list("attendance").find(a => a.studentId === s.id && a.date === date);
-        const c = DB.attendanceCounts(s.id);
-        const pct = DB.attendancePct(s.id);
-        return `<tr><td>${esc(s.name)}</td>
-          <td>${canEdit ? `<select data-sid="${s.id}" style="width:auto;margin:0">
-            ${["", "Present", "Absent", "Leave"].map(x => `<option ${day?.status === x ? "selected" : ""} value="${x}">${x || "Not marked"}</option>`).join("")}
-          </select>` : (day ? badge(day.status, day.status === "Present" ? "green" : day.status === "Absent" ? "red" : "orange") : "-")}</td>
-          <td>${pct === null ? "-" : `<b>${pct}%</b>`}</td>
-          <td>${c.present} / ${c.absent} / ${c.leave}</td></tr>`;
-      }).join("") : `<tr><td colspan="4" class="empty">No students in this class</td></tr>`;
-      el.querySelectorAll("select[data-sid]").forEach(sel => sel.onchange = () => {
-        if (!sel.value) return;
-        setStatus(sel.dataset.sid, date, sel.value);
-        toast("Attendance saved");
-        drawDaily();
-      });
-    };
-
-    const drawRecords = () => {
-      const q = el.querySelector("#q").value.trim();
-      const rows = DB.list("attendance")
-        .map(a => ({ ...a, studentName: DB.studentName(a.studentId) }))
-        .filter(a => matches(a, q))
-        .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 200);
-      el.querySelector("#recRows").innerHTML = rows.length ? rows.map(a => `<tr>
-        <td>${esc(a.date)}</td><td>${esc(a.studentName)}</td><td>${esc(a.status)}</td>
-        ${canEdit ? `<td><div class="actions">
-          <button class="btn btn-sm btn-warning" data-edit="${a.id}">Edit</button>
-          <button class="btn btn-sm btn-danger" data-del="${a.id}">Delete</button></div></td>` : ""}</tr>`).join("")
-        : `<tr><td colspan="4" class="empty">No records</td></tr>`;
-
-      el.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
-        const row = DB.get("attendance", b.dataset.edit);
-        openForm({
-          title: "Edit Attendance", values: row,
-          fields: [
-            { name: "studentId", label: "Student", type: "select", required: true, options: DB.list("students").map(s => ({ value: s.id, label: s.name })) },
-            { name: "date", label: "Date", type: "date", required: true },
-            { name: "status", label: "Status", type: "select", required: true, options: [{ value: "Present", label: "Present" }, { value: "Absent", label: "Absent" }, { value: "Leave", label: "Leave" }] }
-          ],
-          onSubmit: v => { DB.update("attendance", row.id, v); drawAll(); return null; }
-        });
-      });
-      el.querySelectorAll("[data-del]").forEach(b => b.onclick = () =>
-        confirmBox("Delete this attendance record?", () => { DB.remove("attendance", b.dataset.del); drawAll(); }));
-    };
-
-    const drawAll = () => { drawDaily(); drawRecords(); };
-    el.querySelector("#attDate").onchange = drawDaily;
-    cls.onchange = drawDaily;
-    el.querySelector("#q").addEventListener("input", drawRecords);
-    if (canEdit) el.querySelector("#addBtn").onclick = () => openForm({
-      title: "Add Attendance Record",
-      fields: [
-        { name: "studentId", label: "Student", type: "select", required: true, options: DB.list("students").map(s => ({ value: s.id, label: s.name })) },
-        { name: "date", label: "Date", type: "date", required: true },
-        { name: "status", label: "Status", type: "select", required: true, options: [{ value: "Present", label: "Present" }, { value: "Absent", label: "Absent" }, { value: "Leave", label: "Leave" }] }
-      ],
-      onSubmit: v => {
-        const dup = DB.list("attendance").find(a => a.studentId === v.studentId && a.date === v.date);
-        if (dup) { DB.update("attendance", dup.id, { status: v.status }); } else DB.insert("attendance", v);
-        drawAll(); return null;
-      }
-    });
-    drawAll();
+  function statusColor(s) {
+    return { Completed: "green", Scheduled: "blue", Missed: "red", Cancelled: "orange" }[s] || "blue";
   }
 
-  // ---------- Fees & Challans ----------
-  function fees(el, canEdit) {
-    const challanFields = (f) => [
-      { name: "challanNo", label: "Challan No", required: true },
-      { name: "studentId", label: "Student", type: "select", required: true, options: DB.list("students").map(s => ({ value: s.id, label: s.name })) },
-      { name: "month", label: "Month", required: true },
-      { name: "feeType", label: "Fee Type", required: true },
-      { name: "amount", label: "Amount (Rs)", type: "number", min: 0, required: true },
-      { name: "paid", label: "Paid (Rs)", type: "number", min: 0, required: true },
-      { name: "dueDate", label: "Due Date", type: "date", required: true }
-    ];
-    const statusColor = s => ({ Paid: "green", Partial: "blue", Unpaid: "orange", Overdue: "red" }[s]);
+  // ---------- Medical Records ----------
+  function records(el, canEdit) {
+    listPage({
+      title: "Medical Records", itemName: "Medical Record", canEdit, addLabel: "New Record",
+      getRows: () => DB.list("records").sort((a, b) => b.date.localeCompare(a.date)),
+      searchable: r => ({ ...r, patient: DB.patientName(r.patientId) }),
+      columns: [
+        { label: "Date", render: r => esc(r.date) },
+        { label: "Patient", render: r => esc(DB.patientName(r.patientId)) },
+        { label: "Doctor", render: r => esc(DB.doctorName(r.doctorId)) },
+        { label: "Diagnosis", render: r => esc(r.diagnosis) },
+        { label: "Treatment", render: r => esc(r.treatment) }
+      ],
+      fields: () => [
+        { name: "patientId", label: "Patient", type: "select", required: true, options: patientOptions() },
+        { name: "doctorId", label: "Doctor", type: "select", required: true, options: doctorOptions() },
+        { name: "date", label: "Date", type: "date", required: true },
+        { name: "diagnosis", label: "Diagnosis", required: true },
+        { name: "treatment", label: "Treatment", required: true, full: true },
+        { name: "notes", label: "Notes", type: "textarea", full: true }
+      ],
+      onSave: (v, id) => id ? DB.update("records", id, v) : DB.insert("records", v),
+      onDelete: id => DB.remove("records", id)
+    }, el);
+  }
 
+  // ---------- Billing ----------
+  // Items are entered as a text list: "Description | qty | price" per line.
+  function parseItems(text) {
+    return String(text || "").split("\n").map(l => l.trim()).filter(Boolean).map(line => {
+      const [desc, qty, price] = line.split("|").map(s => s.trim());
+      return { desc: desc || "Item", qty: Number(qty) || 1, price: Number(price) || 0 };
+    });
+  }
+  function itemsToText(items) {
+    return (items || []).map(i => `${i.desc} | ${i.qty} | ${i.price}`).join("\n");
+  }
+
+  function billing(el, isAdmin) {
     el.innerHTML = `
-      <h2>Fees & Challans</h2>
-      <div class="stats-grid" id="feeStats"></div>
+      <h2>Billing & Invoices</h2>
+      <div class="stats-grid" id="billStats"></div>
       <div class="card">
-        ${searchBar("q", "Search by challan, student or status...", canEdit ? "New Challan" : "")}
+        ${searchBar("Search by invoice, patient or status...", "New Invoice")}
         <div class="table-wrap"><table>
-          <thead><tr><th>Challan</th><th>Student</th><th>Month</th><th>Type</th><th>Amount</th><th>Paid</th><th>Pending</th><th>Due</th><th>Status</th>${canEdit ? "<th>Actions</th>" : ""}</tr></thead>
+          <thead><tr><th>Invoice</th><th>Date</th><th>Patient</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody id="rows"></tbody>
         </table></div>
-        <div class="toolbar no-print" style="margin-top:12px">
-          <span></span>
-          <button class="btn btn-outline no-print" id="printFees">🖨 Print Fee Report</button>
-        </div>
+        <div class="toolbar no-print" style="margin-top:12px"><span></span>
+          <button class="btn btn-outline" id="printBills">🖨 Print Billing Report</button></div>
       </div>
       <div id="printArea" class="hidden"></div>`;
 
-    const draw = () => {
-      const q = el.querySelector("#q").value.trim();
-      const all = DB.list("fees");
-      const rows = all.map(f => ({ ...f, studentName: DB.studentName(f.studentId), status: DB.feeStatus(f) }))
-        .filter(r => matches(r, q));
-      const t = DB.feeTotals(all);
-      el.querySelector("#feeStats").innerHTML = `
-        <div class="stat"><div class="label">Total Billed</div><div class="value">Rs ${t.amount.toLocaleString()}</div></div>
-        <div class="stat green"><div class="label">Collected</div><div class="value">Rs ${t.paid.toLocaleString()}</div></div>
-        <div class="stat red"><div class="label">Pending</div><div class="value">Rs ${t.pending.toLocaleString()}</div></div>`;
-      el.querySelector("#rows").innerHTML = rows.length ? rows.map(r => `<tr>
-        <td>${esc(r.challanNo)}</td><td>${esc(r.studentName)}</td><td>${esc(r.month)}</td><td>${esc(r.feeType)}</td>
-        <td>Rs ${r.amount.toLocaleString()}</td><td>Rs ${r.paid.toLocaleString()}</td>
-        <td>Rs ${DB.feePending(r).toLocaleString()}</td><td>${esc(r.dueDate)}</td>
-        <td>${badge(r.status, statusColor(r.status))}</td>
-        ${canEdit ? `<td><div class="actions">
-          <button class="btn btn-sm btn-success" data-pay="${r.id}">Receive</button>
-          <button class="btn btn-sm btn-warning" data-edit="${r.id}">Edit</button>
-          <button class="btn btn-sm btn-danger" data-del="${r.id}">Delete</button></div></td>` : ""}</tr>`).join("")
-        : `<tr><td colspan="10" class="empty">No challans found</td></tr>`;
+    const invFields = () => [
+      { name: "invoiceNo", label: "Invoice No", required: true },
+      { name: "patientId", label: "Patient", type: "select", required: true, options: patientOptions() },
+      { name: "date", label: "Date", type: "date", required: true },
+      { name: "discount", label: "Discount (Rs)", type: "number", min: 0, required: true },
+      { name: "tax", label: "Tax (%)", type: "number", min: 0, required: true },
+      { name: "paid", label: "Amount Paid (Rs)", type: "number", min: 0, required: true },
+      { name: "itemsText", label: "Items: one per line as  Description | Qty | Price", type: "textarea", required: true, full: true }
+    ];
 
-      el.querySelectorAll("[data-pay]").forEach(b => b.onclick = () => {
-        const f = DB.get("fees", b.dataset.pay);
-        openForm({
-          title: "Receive Payment", values: { paid: f.paid },
-          fields: [{ name: "paid", label: "Total Paid So Far (Rs) - max " + f.amount, type: "number", min: 0, required: true, full: true }],
-          onSubmit: v => {
-            if (v.paid > f.amount) return "Paid cannot exceed the challan amount.";
-            DB.update("fees", f.id, { paid: v.paid }); draw(); return null;
-          }
-        });
-      });
-      el.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
-        const f = DB.get("fees", b.dataset.edit);
-        openForm({ title: "Edit Challan", fields: challanFields(f), values: f,
-          onSubmit: v => { if (v.paid > v.amount) return "Paid cannot exceed amount."; DB.update("fees", f.id, v); draw(); return null; } });
-      });
-      el.querySelectorAll("[data-del]").forEach(b => b.onclick = () =>
-        confirmBox("Delete this challan?", () => { DB.remove("fees", b.dataset.del); draw(); }));
+    const toValues = inv => inv ? { ...inv, itemsText: itemsToText(inv.items) } : {};
+    const fromValues = v => {
+      const { itemsText, ...rest } = v;
+      return { ...rest, items: parseItems(itemsText) };
     };
 
-    if (canEdit) el.querySelector("#addBtn").onclick = () => openForm({
-      title: "New Challan", fields: challanFields(),
-      onSubmit: v => { if (v.paid > v.amount) return "Paid cannot exceed amount."; DB.insert("fees", v); draw(); return null; }
-    });
+    const draw = () => {
+      const q = el.querySelector("#q").value.trim();
+      const all = DB.list("billing");
+      const rows = all.map(inv => {
+        const t = DB.invoiceTotals(inv);
+        return { ...inv, t, status: DB.invoiceStatus(inv), patient: DB.patientName(inv.patientId) };
+      }).filter(r => matches({ invoiceNo: r.invoiceNo, patient: r.patient, status: r.status, date: r.date }, q));
+      const totals = DB.billingTotals(all);
+      el.querySelector("#billStats").innerHTML = `
+        <div class="stat"><div class="label">Total Billed</div><div class="value">${money(totals.billed)}</div></div>
+        <div class="stat green"><div class="label">Collected</div><div class="value">${money(totals.paid)}</div></div>
+        <div class="stat red"><div class="label">Outstanding</div><div class="value">${money(totals.balance)}</div></div>`;
+      const colorOf = s => ({ Paid: "green", Partial: "blue", Unpaid: "red" }[s]);
+      el.querySelector("#rows").innerHTML = rows.length ? rows.map(r => `<tr>
+        <td>${esc(r.invoiceNo)}</td><td>${esc(r.date)}</td><td>${esc(r.patient)}</td>
+        <td>${money(r.t.total)}</td><td>${money(r.t.paid)}</td><td>${money(r.t.balance)}</td>
+        <td>${badge(r.status, colorOf(r.status))}</td>
+        <td><div class="actions">
+          <button class="btn btn-sm btn-success" data-pay="${r.id}">Receive</button>
+          ${isAdmin ? `<button class="btn btn-sm btn-warning" data-edit="${r.id}">Edit</button>
+          <button class="btn btn-sm btn-danger" data-del="${r.id}">Delete</button>` : ""}
+        </div></td></tr>`).join("") : `<tr><td colspan="8" class="empty">No invoices found</td></tr>`;
 
-    el.querySelector("#printFees").onclick = () => {
-      const all = DB.list("fees");
-      const t = DB.feeTotals(all);
+      el.querySelectorAll("[data-pay]").forEach(b => b.onclick = () => {
+        const inv = DB.get("billing", b.dataset.pay);
+        const total = DB.invoiceTotals(inv).total;
+        openForm({
+          title: "Receive Payment", values: { paid: inv.paid },
+          fields: [{ name: "paid", label: "Total Paid So Far (Rs), invoice total " + total, type: "number", min: 0, required: true, full: true }],
+          onSubmit: v => { if (v.paid > total) return "Paid cannot exceed invoice total."; DB.update("billing", inv.id, { paid: v.paid }); draw(); return null; }
+        });
+      });
+      if (isAdmin) {
+        el.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
+          const inv = DB.get("billing", b.dataset.edit);
+          openForm({ title: "Edit Invoice", fields: invFields(), values: toValues(inv),
+            onSubmit: v => { DB.update("billing", inv.id, fromValues(v)); draw(); return null; } });
+        });
+        el.querySelectorAll("[data-del]").forEach(b => b.onclick = () =>
+          confirmBox("Delete this invoice?", () => { DB.remove("billing", b.dataset.del); draw(); }));
+        el.querySelector("#addBtn").onclick = () => openForm({ title: "New Invoice", fields: invFields(),
+          onSubmit: v => { DB.insert("billing", fromValues(v)); draw(); return null; } });
+      } else {
+        el.querySelector("#addBtn")?.remove();
+      }
+    };
+
+    el.querySelector("#printBills").onclick = () => {
+      const all = DB.list("billing");
+      const totals = DB.billingTotals(all);
       el.querySelector("#printArea").innerHTML = `<div class="print-area">
-        <h2>EduCore School - Fee Report</h2><div class="sub">Generated ${today()}</div>
-        <table><thead><tr><th>Challan</th><th>Student</th><th>Amount</th><th>Paid</th><th>Pending</th><th>Status</th></tr></thead>
-        <tbody>${all.map(f => `<tr><td>${esc(f.challanNo)}</td><td>${esc(DB.studentName(f.studentId))}</td>
-          <td>${f.amount}</td><td>${f.paid}</td><td>${DB.feePending(f)}</td><td>${DB.feeStatus(f)}</td></tr>`).join("")}
-          <tr class="grand-total"><td colspan="2">TOTAL</td><td>${t.amount}</td><td>${t.paid}</td><td>${t.pending}</td><td></td></tr></tbody></table></div>`;
+        <h2>MediCore Hospital - Billing Report</h2><div class="sub">Generated ${today()}</div>
+        <table><thead><tr><th>Invoice</th><th>Patient</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead>
+        <tbody>${all.map(inv => { const t = DB.invoiceTotals(inv); return `<tr><td>${esc(inv.invoiceNo)}</td>
+          <td>${esc(DB.patientName(inv.patientId))}</td><td>${t.total}</td><td>${t.paid}</td><td>${t.balance}</td><td>${DB.invoiceStatus(inv)}</td></tr>`; }).join("")}
+          <tr class="grand-total"><td colspan="2">TOTAL</td><td>${totals.billed}</td><td>${totals.paid}</td><td>${totals.balance}</td><td></td></tr></tbody></table></div>`;
       printElement(el.querySelector("#printArea"));
     };
     el.querySelector("#q").addEventListener("input", draw);
     draw();
   }
 
-  // ---------- Exams ----------
-  function exams(el, canEdit) {
+  // ---------- Pharmacy ----------
+  function pharmacy(el, canEdit) {
+    const alertBadge = s => ({ OK: "green", Reorder: "red", Expiring: "orange" }[s]);
     listPage({
-      title: "Exams", itemName: "Exam", table: "exams", canEdit, addLabel: "New Exam",
-      getRows: () => DB.list("exams"),
+      title: "Pharmacy Inventory", itemName: "Medicine", canEdit, addLabel: "Add Medicine",
+      getRows: () => DB.list("pharmacy"),
       columns: [
-        { label: "Exam", render: r => esc(r.name) },
-        { label: "Class", render: r => esc(DB.className(r.classId)) },
-        { label: "Subject", render: r => esc(r.subject) },
+        { label: "ID", render: r => esc(r.id) },
+        { label: "Medicine", render: r => esc(r.name) },
+        { label: "Category", render: r => esc(r.category) },
+        { label: "Stock", render: r => esc(r.stock) },
+        { label: "Reorder Level", render: r => esc(r.reorderLevel) },
+        { label: "Unit Price", render: r => money(r.unitPrice) },
+        { label: "Stock Value", render: r => money(r.stock * r.unitPrice) },
+        { label: "Expiry", render: r => esc(r.expiry) },
+        { label: "Alert", render: r => { const a = DB.pharmacyAlert(r); return badge(a, alertBadge(a)); } }
+      ],
+      fields: () => [
+        { name: "id", label: "Medicine ID", required: true },
+        { name: "name", label: "Medicine Name", required: true },
+        { name: "category", label: "Category", type: "select", required: true, options: ["Tablet", "Capsule", "Syrup", "Injection", "Cream"].map(x => ({ value: x, label: x })) },
+        { name: "stock", label: "Stock Quantity", type: "number", min: 0, required: true },
+        { name: "reorderLevel", label: "Reorder Level", type: "number", min: 0, required: true },
+        { name: "unitPrice", label: "Unit Price (Rs)", type: "number", min: 0, required: true },
+        { name: "expiry", label: "Expiry Date", type: "date", required: true }
+      ],
+      validate: (v, id) => (!id && DB.get("pharmacy", v.id)) ? "Medicine ID already exists." : null,
+      onSave: (v, id) => id ? DB.update("pharmacy", id, v) : DB.insert("pharmacy", v),
+      onDelete: id => DB.remove("pharmacy", id)
+    }, el);
+  }
+
+  // ---------- Laboratory ----------
+  function lab(el, canEdit) {
+    const flagColor = f => ({ Normal: "green", Low: "blue", High: "red", Pending: "orange" }[f]);
+    listPage({
+      title: "Laboratory Tests", itemName: "Lab Test", canEdit, addLabel: "Order Test",
+      getRows: () => DB.list("labTests").sort((a, b) => b.date.localeCompare(a.date)),
+      searchable: r => ({ ...r, patient: DB.patientName(r.patientId), flag: DB.labFlag(r) }),
+      columns: [
         { label: "Date", render: r => esc(r.date) },
-        { label: "Total Marks", render: r => esc(r.totalMarks) },
-        { label: "Pass Marks", render: r => esc(r.passMarks) }
+        { label: "Patient", render: r => esc(DB.patientName(r.patientId)) },
+        { label: "Test", render: r => esc(r.testName) },
+        { label: "Result", render: r => r.result === null ? "-" : `${r.result} ${esc(r.unit)}` },
+        { label: "Normal Range", render: r => `${r.min} - ${r.max} ${esc(r.unit)}` },
+        { label: "Flag", render: r => { const f = DB.labFlag(r); return badge(f, flagColor(f)); } }
       ],
       fields: () => [
-        { name: "name", label: "Exam Name", required: true },
-        { name: "classId", label: "Class", type: "select", required: true, options: DB.list("classes").map(c => ({ value: c.id, label: c.name + " - " + c.section })) },
-        { name: "subject", label: "Subject", required: true },
+        { name: "patientId", label: "Patient", type: "select", required: true, options: patientOptions() },
+        { name: "testName", label: "Test Name", required: true },
         { name: "date", label: "Date", type: "date", required: true },
-        { name: "totalMarks", label: "Total Marks", type: "number", min: 1, required: true },
-        { name: "passMarks", label: "Pass Marks", type: "number", min: 0, required: true }
+        { name: "unit", label: "Unit", required: true },
+        { name: "min", label: "Normal Min", type: "number", step: "any", required: true },
+        { name: "max", label: "Normal Max", type: "number", step: "any", required: true },
+        { name: "result", label: "Result (leave empty if pending)", type: "number", step: "any" },
+        { name: "status", label: "Status", type: "select", required: true, options: [{ value: "Pending", label: "Pending" }, { value: "Completed", label: "Completed" }] }
       ],
-      validate: v => v.passMarks > v.totalMarks ? "Pass marks cannot exceed total marks." : null,
-      onSave: (v, id) => id ? DB.update("exams", id, v) : DB.insert("exams", v),
-      onDelete: id => {
-        DB.list("results").filter(r => r.examId === id).forEach(r => DB.remove("results", r.id));
-        DB.remove("exams", id);
-      }
+      validate: v => v.min > v.max ? "Normal min cannot be greater than normal max." : null,
+      onSave: (v, id) => {
+        if (v.result === null || v.result === undefined || v.result === "") v.result = null;
+        if (v.result !== null && v.status === "Pending") v.status = "Completed";
+        return id ? DB.update("labTests", id, v) : DB.insert("labTests", v);
+      },
+      onDelete: id => DB.remove("labTests", id)
     }, el);
   }
 
-  // ---------- Results (marks entry) ----------
-  function results(el, canEdit) {
+  // ---------- Emergency ----------
+  function emergency(el, canEdit) {
+    const triageColor = t => ({ Critical: "red", Urgent: "orange", Standard: "green" }[t]);
     listPage({
-      title: "Exam Results (Marks)", itemName: "Result", table: "results", canEdit, addLabel: "Enter Marks",
-      getRows: () => DB.list("results"),
-      searchable: r => ({ ...r, student: DB.studentName(r.studentId), exam: DB.get("exams", r.examId)?.subject }),
+      title: "Emergency Services", itemName: "Emergency Case", canEdit, addLabel: "New Emergency Case",
+      getRows: () => DB.list("emergency").sort((a, b) => b.arrival.localeCompare(a.arrival)),
+      searchable: r => ({ ...r, doctor: DB.doctorName(r.doctorId) }),
       columns: [
-        { label: "Student", render: r => esc(DB.studentName(r.studentId)) },
-        { label: "Exam", render: r => esc(DB.get("exams", r.examId)?.name) },
-        { label: "Subject", render: r => esc(DB.get("exams", r.examId)?.subject) },
-        { label: "Marks", render: r => `${r.marks} / ${DB.get("exams", r.examId)?.totalMarks}` },
-        { label: "%", render: r => (DB.examResult(r.studentId, r.examId)?.percentage ?? 0) + "%" },
-        { label: "Grade", render: r => DB.examResult(r.studentId, r.examId)?.grade },
-        { label: "Status", render: r => { const s = DB.examResult(r.studentId, r.examId)?.status; return badge(s, s === "Pass" ? "green" : "red"); } }
+        { label: "Arrival", render: r => esc(r.arrival) },
+        { label: "Patient (Name)", render: r => esc(r.patientName) },
+        { label: "Triage", render: r => badge(r.triage, triageColor(r.triage)) },
+        { label: "Complaint", render: r => esc(r.complaint) },
+        { label: "Bed", render: r => esc(r.bedNo) },
+        { label: "Doctor", render: r => esc(DB.doctorName(r.doctorId)) },
+        { label: "Outcome", render: r => esc(r.outcome || "-") },
+        { label: "Status", render: r => badge(r.status, r.status === "Closed" ? "green" : "blue") }
       ],
       fields: () => [
-        { name: "studentId", label: "Student", type: "select", required: true, options: DB.list("students").map(s => ({ value: s.id, label: s.name })) },
-        { name: "examId", label: "Exam / Subject", type: "select", required: true, options: DB.list("exams").map(e => ({ value: e.id, label: e.name + " - " + e.subject })) },
-        { name: "marks", label: "Marks Obtained", type: "number", min: 0, required: true }
+        { name: "patientName", label: "Patient Name", required: true },
+        { name: "arrival", label: "Arrival Date", type: "date", required: true },
+        { name: "triage", label: "Triage Level", type: "select", required: true, options: ["Critical", "Urgent", "Standard"].map(x => ({ value: x, label: x })) },
+        { name: "bedNo", label: "Bed No" },
+        { name: "doctorId", label: "Attending Doctor", type: "select", required: true, options: doctorOptions() },
+        { name: "status", label: "Status", type: "select", required: true, options: ["Under Treatment", "Admitted", "Closed"].map(x => ({ value: x, label: x })) },
+        { name: "complaint", label: "Complaint", required: true, full: true },
+        { name: "outcome", label: "Outcome", full: true }
       ],
-      validate: (v, id) => {
-        const exam = DB.get("exams", v.examId);
-        if (!exam) return "Select an exam.";
-        if (v.marks > exam.totalMarks) return `Marks cannot exceed ${exam.totalMarks}.`;
-        const dup = DB.list("results").find(r => r.studentId === v.studentId && r.examId === v.examId && r.id !== id);
-        if (dup) return "Marks for this student and exam already exist. Edit them instead.";
-        return null;
-      },
-      onSave: (v, id) => id ? DB.update("results", id, v) : DB.insert("results", v),
-      onDelete: id => DB.remove("results", id)
+      onSave: (v, id) => id ? DB.update("emergency", id, v) : DB.insert("emergency", v),
+      onDelete: id => DB.remove("emergency", id)
     }, el);
   }
 
-  // ---------- Result Card (student/parent: own, admin/teacher: any) ----------
-  function resultCard(el, studentId, canPick) {
-    const studs = DB.list("students");
+  // ---------- Reports (admin: printable summaries) ----------
+  function reports(el) {
     el.innerHTML = `
-      <h2>Result Card</h2>
-      <div class="card no-print">
-        ${canPick ? `<label>Student <select id="pick" style="max-width:340px">${studs.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></label>` : ""}
-        <button class="btn btn-primary" id="printCard" style="margin-top:12px">🖨 Print Result Card</button>
-      </div>
-      <div id="card"></div>`;
-
-    const draw = (sid) => {
-      const s = DB.get("students", sid);
-      if (!s) { el.querySelector("#card").innerHTML = `<div class="card empty">No student found.</div>`; return; }
-      const rc = DB.resultCard(sid);
-      el.querySelector("#card").innerHTML = `<div class="print-area" id="cardPrint">
-        <h2>EduCore School</h2><div class="sub">Result Card</div>
-        <div class="info-row">
-          <span><b>Name:</b> ${esc(s.name)}</span><span><b>ID:</b> ${esc(s.id)}</span>
-          <span><b>Class:</b> ${esc(DB.className(s.classId))}</span><span><b>Parent:</b> ${esc(s.parentName)}</span>
+      <h2>Printable Reports</h2>
+      <div class="card">
+        <p class="muted">Choose a report, then press Print. Use "Save as PDF" in the print dialog to keep a copy.</p>
+        <div class="toolbar no-print">
+          <select id="rep" style="width:auto">
+            <option value="patients">Patients Register</option>
+            <option value="appts">Appointments Summary</option>
+            <option value="pharm">Pharmacy Stock</option>
+            <option value="lab">Lab Results</option>
+          </select>
+          <button class="btn btn-primary" id="go">Preview</button>
+          <button class="btn btn-outline" id="pr">🖨 Print</button>
         </div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Exam</th><th>Subject</th><th>Total</th><th>Pass</th><th>Obtained</th><th>%</th><th>Grade</th><th>Status</th></tr></thead>
-          <tbody>${rc.items.length ? rc.items.map(i => `<tr>
-            <td>${esc(i.exam.name)}</td><td>${esc(i.subject)}</td><td>${i.totalMarks}</td><td>${i.passMarks}</td>
-            <td>${i.marks}</td><td>${i.percentage}%</td><td>${i.grade}</td><td>${i.status}</td></tr>`).join("")
-            : `<tr><td colspan="8" class="empty">No results yet</td></tr>`}
-          <tr class="grand-total"><td colspan="2">TOTAL</td><td>${rc.totalMax}</td><td></td><td>${rc.totalObtained}</td>
-            <td>${rc.percentage}%</td><td>${rc.grade}</td><td>${rc.overall}</td></tr>
-          </tbody></table></div>
-        <p class="muted" style="margin-top:14px">Grade scale: A+ (90+), A (80+), B (70+), C (60+), D (50+), E (40+), F (below 40)</p>
-      </div>`;
+      </div>
+      <div class="card"><div id="out"></div></div>`;
+    const build = () => {
+      const kind = el.querySelector("#rep").value;
+      const tbl = (heads, rows) => `<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      let html = "";
+      if (kind === "patients") html = tbl(["ID", "Name", "Gender", "Age", "Blood", "Phone", "Visit %"],
+        DB.list("patients").map(p => [p.id, p.name, p.gender, age(p.dob), p.bloodGroup, p.phone, (DB.visitPct(p.id) ?? "-") + "%"]));
+      if (kind === "appts") html = tbl(["Date", "Patient", "Doctor", "Reason", "Status"],
+        DB.list("appointments").map(a => [a.date, DB.patientName(a.patientId), DB.doctorName(a.doctorId), a.reason, a.status]));
+      if (kind === "pharm") html = tbl(["ID", "Medicine", "Stock", "Price", "Value", "Expiry", "Alert"],
+        DB.list("pharmacy").map(m => [m.id, m.name, m.stock, m.unitPrice, m.stock * m.unitPrice, m.expiry, DB.pharmacyAlert(m)]));
+      if (kind === "lab") html = tbl(["Date", "Patient", "Test", "Result", "Range", "Flag"],
+        DB.list("labTests").map(l => [l.date, DB.patientName(l.patientId), l.testName, l.result ?? "Pending", `${l.min}-${l.max} ${l.unit}`, DB.labFlag(l)]));
+      el.querySelector("#out").innerHTML = `<div class="print-area" id="rprint">
+        <h2>MediCore Hospital</h2><div class="sub">${el.querySelector("#rep").selectedOptions[0].text} - ${today()}</div>${html}</div>`;
     };
-
-    const pick = el.querySelector("#pick");
-    draw(studentId || (pick ? pick.value : null));
-    if (pick) pick.onchange = () => draw(pick.value);
-    el.querySelector("#printCard").onclick = () => printElement(el.querySelector("#cardPrint"));
+    el.querySelector("#go").onclick = build;
+    el.querySelector("#pr").onclick = () => { build(); printElement(el.querySelector("#rprint")); };
+    build();
   }
 
-  // ---------- Own-data pages for student / parent ----------
-  function myAttendance(el, sid) {
-    const s = DB.get("students", sid);
-    const c = DB.attendanceCounts(sid);
-    const rows = DB.list("attendance").filter(a => a.studentId === sid).sort((a, b) => b.date.localeCompare(a.date));
+  // ---------- Patient / family own pages ----------
+  function myDashboard(el, pid) {
+    const p = DB.get("patients", pid);
+    const bills = DB.billingTotals(DB.list("billing").filter(b => b.patientId === pid));
+    const next = DB.list("appointments").filter(a => a.patientId === pid && a.status === "Scheduled").sort((a, b) => a.date.localeCompare(b.date))[0];
     el.innerHTML = `
-      <h2>My Attendance</h2>
+      <h2>Welcome, ${esc(p.name)}</h2>
+      <p class="muted">Patient ID ${esc(p.id)} &middot; Blood group ${esc(p.bloodGroup)} &middot; Allergies: ${esc(p.allergies)}</p>
       <div class="stats-grid">
-        <div class="stat"><div class="label">Attendance %</div><div class="value">${DB.attendancePct(sid) ?? 0}%</div></div>
-        <div class="stat green"><div class="label">Present</div><div class="value">${c.present}</div></div>
-        <div class="stat red"><div class="label">Absent</div><div class="value">${c.absent}</div></div>
-        <div class="stat orange"><div class="label">Leave</div><div class="value">${c.leave}</div></div>
+        <div class="stat"><div class="label">Visit Attendance</div><div class="value">${DB.visitPct(pid) ?? 0}%</div></div>
+        <div class="stat green"><div class="label">Bills Paid</div><div class="value">${money(bills.paid)}</div></div>
+        <div class="stat red"><div class="label">Balance Due</div><div class="value">${money(bills.balance)}</div></div>
+        <div class="stat orange"><div class="label">Next Appointment</div><div class="value" style="font-size:18px">${next ? esc(next.date + " " + next.time) : "None"}</div></div>
+      </div>`;
+  }
+
+  function myAppointments(el, pid) {
+    const rows = DB.list("appointments").filter(a => a.patientId === pid).sort((a, b) => b.date.localeCompare(a.date));
+    const c = DB.visitCounts(pid);
+    el.innerHTML = `
+      <h2>My Appointments</h2>
+      <div class="stats-grid">
+        <div class="stat"><div class="label">Visit Attendance</div><div class="value">${DB.visitPct(pid) ?? 0}%</div></div>
+        <div class="stat green"><div class="label">Completed</div><div class="value">${c.completed}</div></div>
+        <div class="stat red"><div class="label">Missed</div><div class="value">${c.missed}</div></div>
+        <div class="stat orange"><div class="label">Scheduled</div><div class="value">${c.scheduled}</div></div>
       </div>
-      <div class="card"><div class="toolbar no-print"><span class="muted">${esc(s.name)} - ${esc(DB.className(s.classId))}</span>
+      <div class="card"><div class="toolbar no-print"><span class="muted">${esc(DB.patientName(pid))}</span>
         <button class="btn btn-outline" id="pr">🖨 Print</button></div>
         <div class="table-wrap" id="pa"><table>
-          <thead><tr><th>Date</th><th>Status</th></tr></thead>
-          <tbody>${rows.length ? rows.map(a => `<tr><td>${esc(a.date)}</td><td>${badge(a.status, a.status === "Present" ? "green" : a.status === "Absent" ? "red" : "orange")}</td></tr>`).join("")
-            : `<tr><td colspan="2" class="empty">No attendance yet</td></tr>`}</tbody>
+          <thead><tr><th>Date</th><th>Time</th><th>Doctor</th><th>Reason</th><th>Status</th></tr></thead>
+          <tbody>${rows.length ? rows.map(a => `<tr><td>${esc(a.date)}</td><td>${esc(a.time)}</td>
+            <td>${esc(DB.doctorName(a.doctorId))}</td><td>${esc(a.reason)}</td><td>${badge(a.status, statusColor(a.status))}</td></tr>`).join("")
+            : `<tr><td colspan="5" class="empty">No appointments yet</td></tr>`}</tbody>
         </table></div></div>`;
     el.querySelector("#pr").onclick = () => printElement(el.querySelector("#pa"));
   }
 
-  function myFees(el, sid) {
-    const fees = DB.list("fees").filter(f => f.studentId === sid);
-    const t = DB.feeTotals(fees);
-    const statusColor = s => ({ Paid: "green", Partial: "blue", Unpaid: "orange", Overdue: "red" }[s]);
+  function myRecords(el, pid) {
+    const rows = DB.list("records").filter(r => r.patientId === pid).sort((a, b) => b.date.localeCompare(a.date));
     el.innerHTML = `
-      <h2>My Fees & Challans</h2>
-      <div class="stats-grid">
-        <div class="stat"><div class="label">Total Billed</div><div class="value">Rs ${t.amount.toLocaleString()}</div></div>
-        <div class="stat green"><div class="label">Paid</div><div class="value">Rs ${t.paid.toLocaleString()}</div></div>
-        <div class="stat red"><div class="label">Pending</div><div class="value">Rs ${t.pending.toLocaleString()}</div></div>
-      </div>
-      <div class="card"><div class="toolbar no-print"><span></span><button class="btn btn-outline" id="pr">🖨 Print Challans</button></div>
+      <h2>My Medical Records</h2>
+      <div class="card"><div class="toolbar no-print"><span class="muted">${esc(DB.patientName(pid))}</span>
+        <button class="btn btn-outline" id="pr">🖨 Print</button></div>
         <div class="table-wrap" id="pa"><table>
-          <thead><tr><th>Challan</th><th>Month</th><th>Type</th><th>Amount</th><th>Paid</th><th>Pending</th><th>Due</th><th>Status</th></tr></thead>
-          <tbody>${fees.length ? fees.map(f => `<tr><td>${esc(f.challanNo)}</td><td>${esc(f.month)}</td><td>${esc(f.feeType)}</td>
-            <td>Rs ${f.amount}</td><td>Rs ${f.paid}</td><td>Rs ${DB.feePending(f)}</td><td>${esc(f.dueDate)}</td>
-            <td>${badge(DB.feeStatus(f), statusColor(DB.feeStatus(f)))}</td></tr>`).join("")
-            : `<tr><td colspan="8" class="empty">No challans</td></tr>`}
-          <tr class="grand-total"><td colspan="3">TOTAL</td><td>${t.amount}</td><td>${t.paid}</td><td>${t.pending}</td><td colspan="2"></td></tr>
+          <thead><tr><th>Date</th><th>Doctor</th><th>Diagnosis</th><th>Treatment</th><th>Notes</th></tr></thead>
+          <tbody>${rows.length ? rows.map(r => `<tr><td>${esc(r.date)}</td><td>${esc(DB.doctorName(r.doctorId))}</td>
+            <td>${esc(r.diagnosis)}</td><td>${esc(r.treatment)}</td><td>${esc(r.notes)}</td></tr>`).join("")
+            : `<tr><td colspan="5" class="empty">No records yet</td></tr>`}</tbody>
+        </table></div></div>`;
+    el.querySelector("#pr").onclick = () => printElement(el.querySelector("#pa"));
+  }
+
+  function myLab(el, pid) {
+    const rows = DB.list("labTests").filter(l => l.patientId === pid).sort((a, b) => b.date.localeCompare(a.date));
+    const flagColor = f => ({ Normal: "green", Low: "blue", High: "red", Pending: "orange" }[f]);
+    el.innerHTML = `
+      <h2>My Lab Reports</h2>
+      <div class="card"><div class="toolbar no-print"><span class="muted">${esc(DB.patientName(pid))}</span>
+        <button class="btn btn-outline" id="pr">🖨 Print</button></div>
+        <div class="table-wrap" id="pa"><table>
+          <thead><tr><th>Date</th><th>Test</th><th>Result</th><th>Normal Range</th><th>Flag</th></tr></thead>
+          <tbody>${rows.length ? rows.map(l => { const f = DB.labFlag(l); return `<tr><td>${esc(l.date)}</td><td>${esc(l.testName)}</td>
+            <td>${l.result === null ? "Pending" : l.result + " " + esc(l.unit)}</td><td>${l.min} - ${l.max} ${esc(l.unit)}</td>
+            <td>${badge(f, flagColor(f))}</td></tr>`; }).join("")
+            : `<tr><td colspan="5" class="empty">No lab reports yet</td></tr>`}</tbody>
+        </table></div></div>`;
+    el.querySelector("#pr").onclick = () => printElement(el.querySelector("#pa"));
+  }
+
+  function myBilling(el, pid) {
+    const invoices = DB.list("billing").filter(b => b.patientId === pid);
+    const t = DB.billingTotals(invoices);
+    const colorOf = s => ({ Paid: "green", Partial: "blue", Unpaid: "red" }[s]);
+    el.innerHTML = `
+      <h2>My Bills</h2>
+      <div class="stats-grid">
+        <div class="stat"><div class="label">Total Billed</div><div class="value">${money(t.billed)}</div></div>
+        <div class="stat green"><div class="label">Paid</div><div class="value">${money(t.paid)}</div></div>
+        <div class="stat red"><div class="label">Balance Due</div><div class="value">${money(t.balance)}</div></div>
+      </div>
+      <div class="card"><div class="toolbar no-print"><span></span><button class="btn btn-outline" id="pr">🖨 Print Bills</button></div>
+        <div class="table-wrap" id="pa"><table>
+          <thead><tr><th>Invoice</th><th>Date</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead>
+          <tbody>${invoices.length ? invoices.map(inv => { const x = DB.invoiceTotals(inv); const s = DB.invoiceStatus(inv);
+            return `<tr><td>${esc(inv.invoiceNo)}</td><td>${esc(inv.date)}</td><td>${money(x.total)}</td><td>${money(x.paid)}</td>
+            <td>${money(x.balance)}</td><td>${badge(s, colorOf(s))}</td></tr>`; }).join("")
+            : `<tr><td colspan="6" class="empty">No bills</td></tr>`}
+          <tr class="grand-total"><td colspan="2">TOTAL</td><td>${money(t.billed)}</td><td>${money(t.paid)}</td><td>${money(t.balance)}</td><td></td></tr>
           </tbody></table></div></div>`;
     el.querySelector("#pr").onclick = () => printElement(el.querySelector("#pa"));
   }
 
-  function myDashboard(el, sid) {
-    const s = DB.get("students", sid);
-    const t = DB.feeTotals(DB.list("fees").filter(f => f.studentId === sid));
-    const rc = DB.resultCard(sid);
-    el.innerHTML = `
-      <h2>Welcome, ${esc(s.name)}</h2>
-      <p class="muted">${esc(DB.className(s.classId))} &middot; ID ${esc(s.id)}</p>
-      <div class="stats-grid">
-        <div class="stat"><div class="label">Attendance</div><div class="value">${DB.attendancePct(sid) ?? 0}%</div></div>
-        <div class="stat green"><div class="label">Overall Marks</div><div class="value">${rc.percentage}%</div></div>
-        <div class="stat orange"><div class="label">Grade</div><div class="value">${rc.grade}</div></div>
-        <div class="stat red"><div class="label">Fees Pending</div><div class="value">Rs ${t.pending.toLocaleString()}</div></div>
-      </div>`;
-  }
-
-  return { dashboard, students, classes, attendance, fees, exams, results, resultCard, myAttendance, myFees, myDashboard };
+  return {
+    dashboard, departments, doctors, staff, patients, appointments, records, billing,
+    pharmacy, lab, emergency, reports, myDashboard, myAppointments, myRecords, myLab, myBilling
+  };
 })();
