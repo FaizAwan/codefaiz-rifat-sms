@@ -5,6 +5,7 @@
    pharmacy, labTests, emergency, plus users.
    Every calculation (bill totals, lab flags, attendance %)
    lives here so all screens show the same numbers.
+   DB.ready is a promise: wait for it before reading data.
    ========================================================== */
 
 const DB = (() => {
@@ -26,16 +27,13 @@ const DB = (() => {
 
   let data = null;
 
-  function load() {
-    if (data) return data;
-    const raw = localStorage.getItem(KEY);
-    data = raw ? JSON.parse(raw) : null;
-    if (!data) {
-      data = emptyDB();
-      seed();
-      save();
+  function readStorage() {
+    try {
+      const raw = localStorage.getItem(KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null; // corrupted data: rebuild with demo data
     }
-    return data;
   }
 
   function save() {
@@ -69,7 +67,7 @@ const DB = (() => {
     };
   }
 
-  // ---------- Seed demo data ----------
+  // ---------- Seed demo data (async because hashing is async) ----------
   async function seed() {
     const today = new Date();
     const fmt = d => d.toISOString().slice(0, 10);
@@ -102,7 +100,7 @@ const DB = (() => {
       { id: "P004", name: "Zara Iqbal", gender: "Female", dob: "1992-01-30", bloodGroup: "AB+", phone: "0303-4444444", address: "Lahore", guardian: "Iqbal Shah", allergies: "None", registeredOn: "2024-03-18" }
     ];
 
-    // Appointments (past and upcoming). Status: Completed, Missed, Scheduled, Cancelled
+    // Status: Completed, Missed, Scheduled, Cancelled
     data.appointments = [
       { id: "A1", patientId: "P001", doctorId: "D01", date: daysAgo(30), time: "10:00", reason: "Chest pain check", status: "Completed" },
       { id: "A2", patientId: "P001", doctorId: "D01", date: daysAgo(14), time: "11:00", reason: "ECG follow-up", status: "Completed" },
@@ -126,7 +124,7 @@ const DB = (() => {
       { id: "M4", name: "Insulin Glargine", category: "Injection", stock: 25, unitPrice: 1800, reorderLevel: 10, expiry: daysAhead(300) }
     ];
 
-    // Billing: each invoice has items; totals are computed, not stored.
+    // Totals are computed from items, not stored.
     data.billing = [
       { id: "B1", invoiceNo: "INV-1001", patientId: "P001", date: daysAgo(30), items: [
         { desc: "Consultation - Cardiology", qty: 1, price: 2000 },
@@ -146,7 +144,6 @@ const DB = (() => {
       ], discount: 200, tax: 0, paid: 0 }
     ];
 
-    // Lab tests. Results stored with normal ranges so flags are calculated.
     data.labTests = [
       { id: "L1", patientId: "P001", testName: "Lipid Profile - LDL", date: daysAgo(14), result: 165, unit: "mg/dL", min: 0, max: 130, status: "Completed" },
       { id: "L2", patientId: "P001", testName: "Fasting Blood Sugar", date: daysAgo(14), result: 96, unit: "mg/dL", min: 70, max: 99, status: "Completed" },
@@ -167,8 +164,27 @@ const DB = (() => {
     ];
   }
 
-  // ---------- Generic CRUD ----------
-  function list(table) { return load()[table]; }
+  // Loads existing data or seeds demo data. Runs once at startup.
+  async function init() {
+    if (data) return data;
+    const stored = readStorage();
+    // Rebuild if storage is empty or has no users (e.g. an old broken save)
+    if (stored && Array.isArray(stored.users) && stored.users.length > 0) {
+      data = { ...emptyDB(), ...stored };
+    } else {
+      data = emptyDB();
+      await seed();
+      save();
+    }
+    return data;
+  }
+
+  const ready = init();
+
+  function list(table) {
+    if (!data) throw new Error("DB not ready yet. Await DB.ready first.");
+    return data[table];
+  }
   function get(table, id) { return list(table).find(r => r.id === id) || null; }
   function insert(table, row) {
     row.id = row.id || uid(table[0].toUpperCase());
@@ -188,19 +204,19 @@ const DB = (() => {
   }
   function reset() {
     localStorage.removeItem(KEY);
-    data = null;
     location.reload();
   }
 
   // ---------- Calculations (single source of truth) ----------
 
-  // Invoice subtotal, net total, balance and status
+  // Invoice subtotal, net total, balance
   function invoiceTotals(inv) {
     const subtotal = inv.items.reduce((s, i) => s + i.qty * i.price, 0);
     const taxAmt = Math.round(subtotal * (inv.tax || 0)) / 100;
     const total = Math.max(0, subtotal - (inv.discount || 0) + taxAmt);
-    const balance = Math.max(0, total - (inv.paid || 0));
-    return { subtotal, taxAmt, total, paid: inv.paid || 0, balance };
+    const paid = Math.min(inv.paid || 0, total);
+    const balance = Math.max(0, total - paid);
+    return { subtotal, taxAmt, total, paid, balance };
   }
   function invoiceStatus(inv) {
     const t = invoiceTotals(inv);
@@ -208,7 +224,6 @@ const DB = (() => {
     if (t.paid > 0) return "Partial";
     return "Unpaid";
   }
-  // Totals across many invoices
   function billingTotals(invoices) {
     return invoices.reduce((t, inv) => {
       const x = invoiceTotals(inv);
@@ -217,8 +232,8 @@ const DB = (() => {
     }, { billed: 0, paid: 0, balance: 0 });
   }
 
-  // Patient visit attendance % = attended (Completed) / (Completed + Missed) * 100
-  // Scheduled and Cancelled are not counted yet.
+  // Visit attendance % = Completed / (Completed + Missed) * 100
+  // Scheduled and Cancelled are not counted.
   function visitPct(patientId) {
     const rows = list("appointments").filter(a => a.patientId === patientId && (a.status === "Completed" || a.status === "Missed"));
     if (rows.length === 0) return null;
@@ -235,15 +250,13 @@ const DB = (() => {
     };
   }
 
-  // Lab flag from result and normal range
   function labFlag(t) {
-    if (t.result === null || t.result === undefined) return "Pending";
+    if (t.result === null || t.result === undefined || t.result === "") return "Pending";
     if (t.result < t.min) return "Low";
     if (t.result > t.max) return "High";
     return "Normal";
   }
 
-  // Pharmacy: low stock and expiry warnings
   function pharmacyAlert(m) {
     const expiresSoon = new Date(m.expiry) < new Date(Date.now() + 30 * 86400000);
     if (m.stock <= m.reorderLevel) return "Reorder";
@@ -251,21 +264,12 @@ const DB = (() => {
     return "OK";
   }
 
-  function patientName(id) {
-    const p = get("patients", id);
-    return p ? p.name : "-";
-  }
-  function doctorName(id) {
-    const d = get("doctors", id);
-    return d ? d.name : "-";
-  }
-  function departmentName(id) {
-    const d = get("departments", id);
-    return d ? d.name : "-";
-  }
+  function patientName(id) { const p = get("patients", id); return p ? p.name : "-"; }
+  function doctorName(id) { const d = get("doctors", id); return d ? d.name : "-"; }
+  function departmentName(id) { const d = get("departments", id); return d ? d.name : "-"; }
 
   return {
-    load, save, list, get, insert, update, remove, reset, uid, hashPassword,
+    ready, init, save, list, get, insert, update, remove, reset, uid, hashPassword,
     makeUser, invoiceTotals, invoiceStatus, billingTotals, visitPct, visitCounts,
     labFlag, pharmacyAlert, patientName, doctorName, departmentName
   };

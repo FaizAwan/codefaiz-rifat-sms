@@ -8,12 +8,16 @@ const Auth = (() => {
   const SESSION_KEY = "medicore_session";
 
   function current() {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = sessionStorage.getItem(SESSION_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
   }
 
   async function login(role, username, password) {
-    DB.load();
+    await DB.ready;
     const user = DB.list("users").find(u => u.username === username && u.role === role);
     if (!user) return { ok: false, msg: "Invalid username or password." };
     const hash = await DB.hashPassword(password, user.salt);
@@ -43,12 +47,14 @@ const Auth = (() => {
 })();
 
 // ---- Login page wiring (runs only on index.html) ----
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   const form = document.getElementById("loginForm");
   if (!form) return;
 
+  await DB.ready;
   if (Auth.current()) { location.href = "app.html"; return; }
 
+  const btn = form.querySelector("button[type=submit]");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const role = document.getElementById("role").value;
@@ -56,9 +62,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const password = document.getElementById("password").value;
     const err = document.getElementById("loginError");
     err.textContent = "";
+    btn.disabled = true;
 
-    const res = await Auth.login(role, username, password);
-    if (res.ok) location.href = "app.html";
-    else err.textContent = res.msg;
+    try {
+      const res = await Auth.login(role, username, password);
+      if (res.ok) location.href = "app.html";
+      else err.textContent = res.msg;
+    } catch (ex) {
+      err.textContent = "Something went wrong. Please refresh the page and try again.";
+    } finally {
+      btn.disabled = false;
+    }
   });
 });

@@ -3,12 +3,11 @@
    switches pages. Each role only sees its own menu.
    ========================================================== */
 
-(() => {
-  DB.load();
+(async () => {
+  await DB.ready;
   const session = Auth.requireRole("admin", "teacher", "student", "parent");
   if (!session) return;
 
-  // Menus per role. Keys map to render functions in the switch below.
   const MENUS = {
     admin: [
       ["dashboard", "📊 Dashboard"],
@@ -54,8 +53,9 @@
   const linkedPatientId = session.linkedId;
   const menu = MENUS[session.role];
 
-  document.getElementById("roleTag").textContent = session.role === "student" ? "patient portal"
-    : session.role === "parent" ? "family portal" : session.role + " portal";
+  document.getElementById("roleTag").textContent =
+    session.role === "student" ? "patient portal" :
+    session.role === "parent" ? "family portal" : session.role + " portal";
   document.getElementById("whoami").textContent = "Signed in as " + session.username;
   document.getElementById("logoutBtn").onclick = Auth.logout;
 
@@ -83,7 +83,6 @@
       case "emergency":    Pages.emergency(content, canEdit); break;
       case "reports":      Pages.reports(content); break;
 
-      // Patient and family: only the linked patient's data
       case "mydash":       Pages.myDashboard(content, linkedPatientId); break;
       case "myappts":      Pages.myAppointments(content, linkedPatientId); break;
       case "myrecords":    Pages.myRecords(content, linkedPatientId); break;
